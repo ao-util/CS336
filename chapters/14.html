@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/><title>数据过滤、去重、混合与合成 · CS336 中文讲义</title><link href="../assets/reader.css" rel="stylesheet"/></head><body><main class="reader"><nav class="crumb"><a href="../index.html">全课程目录</a></nav><p class="eyebrow">第 14 讲　/　5 月 13 日　/　Percy Liang</p><h1>数据过滤、去重、混合与合成</h1><div class="links"><a href="../originals/lecture_14.html">课堂演示 · 离线图文</a> <a href="../materials/lectures/lecture_14.py">讲义源码</a> <a href="../transcripts/14.html">带时间戳逐字稿</a> <a href="https://www.youtube.com/watch?v=5sxHosTLPF8">官方回放</a></div><details class="toc"><summary>本页目录</summary><a href="#s1">抽取与过滤分别改变什么</a><a href="#s2">由精确匹配推导近重复检索</a><a href="#s3">预算约束下的语料配比</a><a href="#s4">用合成数据扩展题目和轨迹</a><a href="#s5">对照Python 课件阅读</a></details><article><p>处理网页时，一个办法会同时改变多个量。删掉短行会消灭菜单，也可能删掉诗歌。提高质量阈值会提高单篇平均分，却缩小可供训练的语料。本讲把生产过程拆成正文转换、筛选、去重、配比与合成五步，在每一步追问：留下的训练分布发生了什么变化？</p>
+<h2 id="s1">抽取与过滤分别改变什么</h2>
+<p>转换器把 HTML 变成段落、把 PDF 双栏恢复为阅读顺序、把代码仓库变成有文件边界的序列。先保留可定位的原始记录，方便对同一输入比较抽取器。过滤器再决定哪些已抽取的文档进入训练。例如语言识别对一行代码加英文注释可能低置信；在文档级决定去留，与先按段落切分再做判断会得到不同语料。课上展示的 FinePDFs 还涉及扫描页 OCR、被截断的下载和版面信息损失。文字识别准确，也可能把相邻两列拼错。</p>
+<p>设原始文本来自 R，目标样本来自 T。可以用字符或词 n-gram 语言模型估计目标风格下的困惑度，也可以用 fastText 等分类器学习“这篇文章更像 T 还是 R”。前者通常要按长度归一化对数似然，后者依赖训练时如何选择负例及正负先验。若 T 恰好全是有编号的教程，分类器可能把编号当成教育价值的替代指标。实务上按分数分桶盲评，记录语言、主题、文档长度，再选择硬阈值或带概率的保留规则。阈值要和训练预算一起确定。<a href="https://arxiv.org/abs/2406.11794">DCLM 数据筛选实验</a></p>
+<h2 id="s2">由精确匹配推导近重复检索</h2>
+<p>精确去重可以对规范化文本做散列，把相同散列的候选放在一起，再比较文本字节确认相等。规范化是任务决定：删除连续空格有助于合并散文副本，却可能破坏 Python 代码。课件 <code>exact_deduplication()</code> 用 32 位散列分组后只取第一项。若散列值均匀且不同输入独立，100 万个不同文本之间期望出现约 10<sup>6</sup>(10<sup>6</sup>−1)/(2 × 2<sup>32</sup>) ≈ 116 对碰撞。由此可见，生产用散列的宽度和候选复核会直接影响误删率。</p>
+<p>换几处词就能使整篇散列完全不同。把文档变成不重复的连续 k 词片段（shingle）集合 A、B，定义 Jaccard 相似度 s = |A ∩ B|/|A ∪ B|。例如 A={甲乙、乙丙、丙丁}，B={甲乙、乙丙、丙戊}，交集有 2 项，并集有 4 项，s=0.5。k 较大对局部改写更敏感；太短会让同主题却不同内容的文章互相命中。短于 k 的文档需要专门处理，避免把所有空集合聚为一簇。</p>
+<h3>为什么 MinHash 能估计 Jaccard</h3>
+<p>给并集元素一个均匀随机排列，分别取 A、B 中排列最靠前的一项。两份签名相同，恰好意味着并集第一项落在交集；概率为 s。用 m 次独立排列取签名，相等比例是 s 的估计量，其标准误差为 √[s(1−s)/m]。当 s=0.5、m=100 时，标准误差有 0.05。课件 <code>jaccard_minhash()</code> 固定种子后对一个具体例子断言误差小于 0.01，这只能作为那组输入的运行结果。有限宽度哈希模拟排列时还需考虑哈希碰撞。<a href="https://www.mmds.org/">Leskovec、Rajaraman、Ullman，《Mining of Massive Datasets》第 3 章</a></p>
+<h3>用 LSH 避免任意两篇两两比较</h3>
+<p>把 m=br 个签名值切成 b 个带，每带有 r 行。同一带的 r 项都相同，就将两篇文章列入候选；在理想独立条件下，单带全同概率为 s<sup>r</sup>，至少一带相同的概率为 1−(1−s<sup>r</sup>)<sup>b</sup>。例如 b=4、r=2 时，s=0.50 的文档对以约 0.684 的概率被召回，s=0.90 时约为 0.999。增大 r 会提高进入候选的难度；在固定 r 时增大 b 能提高召回。候选之后仍要验相似度，模板化网页形成的巨大桶可能占据大部分算力。</p>
+<p>最后还要决定删哪一份。如果 A 近似 B、B 近似 C，A 和 C 的相似度可能低于阈值；直接按连通分量只留一篇，会连带丢内容。可以先按许可和完整度排代表，再比较候选与代表。测试集去污染另有约束：须优先保留评估记录，移除训练中相交的样本或片段。Lee 等在所研究语料中观察到去重可减轻逐字复现，实验针对具体模型、重复定义与统计口径。<a href="https://arxiv.org/abs/2107.06499">Lee 等，训练数据去重</a></p>
+<h2 id="s3">预算约束下的语料配比</h2>
+<p>来源 s 有 N<sub>s</sub> 个 token，训练总量 T，按 token 计的采样份额 p<sub>s</sub>，则预计遍历 E<sub>s</sub> = p<sub>s</sub>T/N<sub>s</sub> 遍。按库存比例采样会偏向最大来源；给每个域相同份额又可能反复读很小的高质量集。温度采样 p<sub>s</sub> ∝ N<sub>s</sub><sup>α</sup> 在两者之间连续调节。要按 token 达到目标，还必须考虑各域文档和打包序列的平均长度。</p>
+<p id="check-17"><strong>勘误 · UniMax 约束的单位。</strong> 课件 <code>data_mixing()</code> 把限制简写为 p<sub>s</sub>T ≤ C，同时将 C 定义为最大遍历次数。左边是 token 数。按 UniMax 的定义，正确约束为 p<sub>s</sub>T ≤ C N<sub>s</sub>。例如小语料有 1000 万 token、总预算 10 亿、最多读 3 遍，则份额最多为 3%。直观实现是先给各来源同等预算，让达到上限的小来源退出，再把剩余预算平分给未饱和的来源。可行性还要求 T ≤ C ΣN<sub>s</sub>。<a href="https://arxiv.org/abs/2304.09151">UniMax 原论文</a></p>
+<p>RegMix 在小模型上训练多组不同配比，用回归拟合配比到目标指标的函数，再用较大模型验证候选。外推的困难之一是小实验不够长，看不到稀缺域在大训练中被重复几十遍后的退化。可以同比缩小每个来源的库存与训练预算，使预计遍历次数保持一致。避免把目标基准本身反复用作配比选择和最终汇报。<a href="https://arxiv.org/abs/2407.01492">RegMix</a> · <a href="https://arxiv.org/abs/2501.11747">模拟重复采样的配比实验</a></p>
+<h2 id="s4">用合成数据扩展题目和轨迹</h2>
+<p>后训练至少需要问题、可供交互的环境和回答。数学题可以来自已有题库，请教师模型生成多种解法。软件工程任务则还依赖确定的仓库状态、依赖和测试，环境差异可使同一答案出现不同结果。可以从真实修复记录提炼问题，也可以在已有项目中生成可验证的练习，保存测试结果及环境版本。对每道种子题保留多条回答会改变样本相关性；切分训练/验证时应按种子题或仓库分组。OpenThoughts 的教师比较和过滤消融给出的是其具体任务与学生模型下的结果；教师的排行榜名次无法单独决定蒸馏效果。<a href="https://arxiv.org/abs/2506.04178">OpenThoughts</a> · <a href="https://arxiv.org/abs/2504.21798">SWE-smith</a></p>
+<details><summary>自测：LSH 命中率已经很高，为什么还要人工抽查去重结果？</summary><p>公式只给出已知相似度下成为候选的概率。相似度很高也可能只是两篇文档共享许可证或网页模板，保留其中一篇就会丢失独特正文。应分别抽看被删除的文档对、保留簇和小规模精确比较发现的漏检对，估计误删和漏删，并按长度与站点分析。</p></details>
+<p>回看课堂推导，再对照 <code>locality_sensitive_hashing()</code> 与 <code>data_mixing()</code> 的数字。<a href="https://www.youtube.com/watch?v=5sxHosTLPF8&amp;t=2100s">35:00 MinHash</a> · <a href="https://www.youtube.com/watch?v=5sxHosTLPF8&amp;t=3302s">55:02 采样轮次</a> · <a href="https://cs336.stanford.edu/lectures/?trace=lecture_14">官方交互课件</a></p>
+<h2 id="s5">对照Python 课件阅读</h2>
+<div class="scroll"><table><thead><tr><th>原件位置</th><th>阅读要点</th></tr></thead><tbody>
+<tr><th scope="row">第 11–59 行 · main、transformation</th><td>先固定抽取结果，再比较过滤器。用网页表格、PDF 双栏等实例检查结构信息的损失。</td></tr>
+<tr><th scope="row">第 60–144 行 · filtering</th><td>对照语言识别、GPT-3、数学语料与教学代码的正负样本。每种分类器对“值得保留”的定义都不同。</td></tr>
+<tr><th scope="row">第 145–216 行 · deduplication 至 exact_deduplication</th><td>明确匹配单位、何谓相等及去留规则。注意实现只看散列值时的碰撞。</td></tr>
+<tr><th scope="row">第 217–323 行 · jaccard_minhash、locality_sensitive_hashing</th><td>从交集/并集推到签名相碰概率，再推到分带候选概率。把真实相似度、估计值和候选命中率区分开。</td></tr>
+<tr><th scope="row">第 324–408 行 · data_mixing 及计数辅助函数</th><td>从均匀和按库存采样推导预计轮数，阅读 UniMax、回归配比和按比例缩小语料库的实验设计。</td></tr>
+<tr><th scope="row">第 409–464 行 · post_training_data</th><td>比较教师生成的数学轨迹、可运行仓库练习及缺乏执行反馈的轨迹；核对任务、环境和评分数据的来源。</td></tr></tbody></table></div>
+</article><nav class="pager"><a href="13.html">← 预训练语料的来源</a><a href="15.html">中期训练、监督微调与 RLHF →</a></nav></main></body></html>

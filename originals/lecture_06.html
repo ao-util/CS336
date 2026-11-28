@@ -1,0 +1,528 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GPU 内核、Triton 与编译 · 英文课堂演示 · CS336 中文讲义</title><link rel="stylesheet" href="../assets/reader.css"></head><body><main class="reader"><nav class="crumb"><a href="../index.html">全课程目录</a>　/　<a href="../chapters/06.html">中文讲义</a></nav><p class="eyebrow">课程原件　/　课堂执行轨迹</p><h1>GPU 内核、Triton 与编译 · 英文课堂演示</h1><div class="links"><a href="../materials/lectures/lecture_06.py">Python 源文件</a> <a href="https://cs336.stanford.edu/lectures/?trace=lecture_06">官网交互演示</a> <a href="../materials/lectures/var/traces/lecture_06.json">原始轨迹 JSON</a></div><details class="toc"><summary>本页目录</summary><a href="#s1">Hardware</a><a href="#s2">Programming model</a><a href="#s3">Interaction between programming model and hardware</a><a href="#s4">add(dim=2048)</a><a href="#s5">matmul(dim=2048)</a><a href="#s6">matmul(dim=128)</a><a href="#s7">naive_gelu</a><a href="#s8">builtin_gelu</a><a href="#s9">compiled_gelu</a></details><article><p>按官方执行记录排列讲解、图片和变量检查结果。完整控制流见 Python 源文件。</p><h3>main</h3><p>Last lecture: high-level overview of GPUs and performance</p><p>This lecture: benchmarking/profiling + writing kernels</p><h3>review_of_gpus</h3><h2 id="s1">Hardware</h2><figure><img alt="gpu-hardware.png" loading="lazy" src="../materials/lectures/images/gpu-hardware.png"/></figure><p>| Accelerator                        | A100      | H100      | B200      |</p><p>+------------------------------------+-----------+-----------+-----------+</p><p>| # SMs                              |       108 |       132 |       148 |</p><p>+------------------------------------+-----------+-----------+-----------+</p><p>| Register size (per SM)             |    256 KB |    256 KB |    256 KB |</p><p>| L1 cache + shared memory (per SM)  |    192 KB |    256 KB |    256 KB |</p><p>| L2 cache size                      |     40 MB |     50 MB | 96-126 MB |</p><p>| HBM size                           |     80 GB |     80 GB |    192 GB |</p><p>+------------------------------------+-----------+-----------+-----------+</p><p>| Register bandwidth                 | ~116 TB/s | ~401 TB/s | ~447 TB/s |</p><p>| L1 cache + shared memory bandwidth |  ~19 TB/s |  ~33 TB/s |  ~40 TB/s |</p><p>| L2 cache bandwidth                 | ~5-8 TB/s |  ~12 TB/s |  ~17 TB/s |</p><p>| HBM bandwidth                      |    2 TB/s | 3.35 TB/s |    8 TB/s |</p><p>Note: the L1/L2 bandwidth numbers are rough estimates (online sources differ).</p><p>(B200s also have tensor memory (TMEM) for tensor cores (between registers and shared memory) that are invisible to programmer.)</p><h2 id="s2">Programming model</h2><figure><img alt="image-1390e250b108c0d04b315ac7995eccd0-https_docs_nvidia_com_cuda_parallel-threa" loading="lazy" src="../materials/lectures/var/files/image-1390e250b108c0d04b315ac7995eccd0-https_docs_nvidia_com_cuda_parallel-thread-execution__images_grid-with-CTAs_png"/></figure><p>- *Thread*: executes code on a small part of the data</p><p>- *Thread block* or concurrent thread array (CTA): a group of threads</p><p>- *Grid*: collection of thread blocks</p><p>(H100s and B200s also have thread block clusters that enable distributed shared memory.)</p><p>Why thread blocks?</p><p>For elementwise operations (e.g., GeLU), threads are most natural: each thread processes one element.</p><p>- f(i) for i = 0, ..., N-1</p><p>However, for non-elementwise operations like softmax or matrix multiplication, threads need to communicate.</p><p>Reading/writing from HBM is slow, so use shared memory (local to SM).</p><p>Thread block: a collection of threads that access the same shared memory.</p><p>Consequently, a thread block is scheduled on one SM.</p><p>In Triton, think natively in terms of thread blocks (later).</p><h2 id="s3">Interaction between programming model and hardware</h2><p>Programming model provides an abstraction of the hardware.</p><p>In principle, don't need to think about anything else (for correctness).</p><p>In practice, performance is very sensitive to the hardware, so need to understand it to obtain high performance.</p><p>Let's go over some considerations.</p><p>**Warps**:</p><p>- Within a thread block, threads are grouped into warps (32 threads per warp).</p><p>- Example: thread block has 64 threads =&gt; it has 2 warps.</p><p>| TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT | TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT |</p><p>- All threads within a warp must execute same instructions in lockstep on an SM.</p><p>- Control divergence: if different threads in a warp need to execute different instructions (if A, else B), must be done sequentially (bad)</p><p>| AAAAAAAAA....................... |</p><p>| .........BBBBBBBBBBBBBBBBBBBBBBB |</p><p>- SM runs multiple warps and switches between them (e.g., when one warp is blocked on HBM reads/writes) with zero cost.</p><p>**(Warp) occupancy**:</p><p>- Each thread can use between 0 and 255 registers.</p><p>- The more registers threads use, the fewer threads can be scheduled on an SM (low occupancy).</p><p>- Low occupancy isn't necessarily bad if each thread is doing more work.</p><p>- Example: thread coarsening (each thread processes multiple elements).</p><p>- Example: thread block has 64 threads, each using 160 registers, SM has 65536 registers</p><pre>num_registers_per_block = num_threads_per_block * num_registers_per_thread  # @inspect num_registers_per_block
+{
+ "num_registers_per_block": {
+  "type": "int",
+  "contents": 20480,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>num_blocks = max_registers // num_registers_per_block  # Limited by registers @inspect num_blocks
+{
+ "num_blocks": {
+  "type": "int",
+  "contents": 3,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>num_warps = num_blocks * num_threads_per_block / 32  # @inspect num_warps
+{
+ "num_warps": {
+  "type": "float",
+  "contents": 12.0,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>occupancy = num_warps / max_warps  # @inspect occupancy
+{
+ "occupancy": {
+  "type": "float",
+  "contents": 0.1875,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>**Bank conflicts** (shared memory):</p><p>- Shared memory is divided into 32 banks, each 4 bytes wide.</p><p>B00 B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B11 B12 B13 B14 B15 B16 B17 B18 B19 B20 B21 B22 B23 B24 B25 B26 B27 B28 B29 B30 B31</p><p>... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ...</p><p>... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ...</p><p>... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ... ...</p><p>- Each cycle, each bank can only be accessed by one thread (if not the same exact location).</p><p>- If multiple threads access the same bank, accesses serialized (bank conflict).</p><p>- Worst case example: matrix where each row spans all banks; 32 threads accessing first column results in 32-way bank conflict!</p><p>- Unavoidable: when doing matmul A @ B, access rows of A and columns of B</p><p>- Solution: swizzling rearranges shared memory (e.g., row xor col) to avoid bank conflicts</p><p>**Memory coalescing** (HBM):</p><p>- When the 32 threads in a warp access HBM, memory accesses combined into transactions of 128 bytes (cache lines).</p><p>M00 M01 M02 M03 M04 M05 M06 M07 M08 M09 M10 M11 M12 M13 M14 M15 M16 M17 M18 M19 M20 M21 M22 M23 M24 M25 M26 M27 M28 M29 M30 M31</p><p>M32 M33 M34 M35 M36 M37 M38 M39 M40 M41 M42 M43 M44 M45 M46 M47 M48 M49 M50 M51 M52 M53 M54 M55 M56 M57 M58 M59 M60 M61 M62 M63</p><p>- Best case: full coalescing, all threads access the same cache line (32 threads x 4 bytes = 128 bytes).</p><p>**Block occupancy**:</p><figure><img alt="image-f256f44a88048865b9ad6afcedde912b-https_developer-blogs_nvidia_com_wp-conte" loading="lazy" src="../materials/lectures/var/files/image-f256f44a88048865b9ad6afcedde912b-https_developer-blogs_nvidia_com_wp-content_uploads_2019_06_pasted-image-0_png"/></figure><p>- Thread blocks scheduled onto SMs in waves.</p><p>- B200 has 148 SMs, if we launch 160 thread blocks, first wave has 148 blocks, second wave has 12 blocks.</p><p>- Wave quantization problem: last wave has fewer thread blocks, leaving some SMs idle (low block occupancy).</p><p>- Solution: make number of thread blocks divide # SMs.</p><p>Summary:</p><p>- Programming model: grid (HBM) -&gt; thread block (shared memory) -&gt; thread (registers)</p><p>- Details of hardware (warps, bank conflicts, memory coalescing, occupancy) determine performance</p><h3>main</h3><h3>benchmarking_and_profiling</h3><p>Recipe for success:</p><p>1. Benchmark and profile your code</p><p>2. Make changes</p><p>3. Benchmark and profile your code again</p><h3>benchmarking</h3><p>Benchmarking measures the wall-clock time of performing some operation.</p><p>It only gives you end-to-end time, not where time is spent (profiling).</p><p>It is still useful for:</p><p>- comparing different implementations (which is faster?), and</p><p>- understanding how performance scales (e.g., with dimension).</p><p>You can use [`torch.utils.benchmark`](https://pytorch.org/tutorials/recipes/recipes/benchmark.html).</p><p>We will roll our own to make benchmarking more transparent.</p><h3>run_operation2</h3><h3>benchmarking</h3><h3>benchmark</h3><pre>times: list[float] = [] # @inspect times
+{
+ "times": {
+  "type": "list",
+  "contents": [],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>times.append((start_event.elapsed_time(end_event)))  # @inspect times
+{
+ "times": {
+  "type": "list",
+  "contents": [
+   {
+    "type": "float",
+    "contents": 0.9670079946517944,
+    "dtype": null,
+    "shape": null
+   }
+  ],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>times.append((start_event.elapsed_time(end_event)))  # @inspect times
+{
+ "times": {
+  "type": "list",
+  "contents": [
+   {
+    "type": "float",
+    "contents": 0.9670079946517944,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "float",
+    "contents": 0.8406400084495544,
+    "dtype": null,
+    "shape": null
+   }
+  ],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>times.append((start_event.elapsed_time(end_event)))  # @inspect times
+{
+ "times": {
+  "type": "list",
+  "contents": [
+   {
+    "type": "float",
+    "contents": 0.9670079946517944,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "float",
+    "contents": 0.8406400084495544,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "float",
+    "contents": 0.910368025302887,
+    "dtype": null,
+    "shape": null
+   }
+  ],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>mean_time = mean(times)   # @inspect mean_time @stepover
+{
+ "mean_time": {
+  "type": "float",
+  "contents": 0.906005342801412,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>benchmarking</h3><pre>result = benchmark(matmul)  # @inspect result
+{
+ "result": {
+  "type": "float",
+  "contents": 0.906005342801412,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>results[dim] = benchmark(run_operation2(dim=dim, operation=lambda a, b: a @ b))  # @inspect results @stepover
+{
+ "results": {
+  "type": "dict",
+  "contents": {
+   "256": {
+    "type": "float",
+    "contents": 0.7438933253288269,
+    "dtype": null,
+    "shape": null
+   }
+  },
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>results[dim] = benchmark(run_operation2(dim=dim, operation=lambda a, b: a @ b))  # @inspect results @stepover
+{
+ "results": {
+  "type": "dict",
+  "contents": {
+   "256": {
+    "type": "float",
+    "contents": 0.7438933253288269,
+    "dtype": null,
+    "shape": null
+   },
+   "512": {
+    "type": "float",
+    "contents": 0.6991466681162516,
+    "dtype": null,
+    "shape": null
+   }
+  },
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>results[dim] = benchmark(run_operation2(dim=dim, operation=lambda a, b: a @ b))  # @inspect results @stepover
+{
+ "results": {
+  "type": "dict",
+  "contents": {
+   "256": {
+    "type": "float",
+    "contents": 0.7438933253288269,
+    "dtype": null,
+    "shape": null
+   },
+   "512": {
+    "type": "float",
+    "contents": 0.6991466681162516,
+    "dtype": null,
+    "shape": null
+   },
+   "1024": {
+    "type": "float",
+    "contents": 0.7078079978624979,
+    "dtype": null,
+    "shape": null
+   }
+  },
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>results[dim] = benchmark(run_operation2(dim=dim, operation=lambda a, b: a @ b))  # @inspect results @stepover
+{
+ "results": {
+  "type": "dict",
+  "contents": {
+   "256": {
+    "type": "float",
+    "contents": 0.7438933253288269,
+    "dtype": null,
+    "shape": null
+   },
+   "512": {
+    "type": "float",
+    "contents": 0.6991466681162516,
+    "dtype": null,
+    "shape": null
+   },
+   "1024": {
+    "type": "float",
+    "contents": 0.7078079978624979,
+    "dtype": null,
+    "shape": null
+   },
+   "2048": {
+    "type": "float",
+    "contents": 0.7564266721407572,
+    "dtype": null,
+    "shape": null
+   }
+  },
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>results[dim] = benchmark(run_operation2(dim=dim, operation=lambda a, b: a @ b))  # @inspect results @stepover
+{
+ "results": {
+  "type": "dict",
+  "contents": {
+   "256": {
+    "type": "float",
+    "contents": 0.7438933253288269,
+    "dtype": null,
+    "shape": null
+   },
+   "512": {
+    "type": "float",
+    "contents": 0.6991466681162516,
+    "dtype": null,
+    "shape": null
+   },
+   "1024": {
+    "type": "float",
+    "contents": 0.7078079978624979,
+    "dtype": null,
+    "shape": null
+   },
+   "2048": {
+    "type": "float",
+    "contents": 0.7564266721407572,
+    "dtype": null,
+    "shape": null
+   },
+   "4096": {
+    "type": "float",
+    "contents": 2.6289066473642984,
+    "dtype": null,
+    "shape": null
+   }
+  },
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>results[dim] = benchmark(run_operation2(dim=dim, operation=lambda a, b: a @ b))  # @inspect results @stepover
+{
+ "results": {
+  "type": "dict",
+  "contents": {
+   "256": {
+    "type": "float",
+    "contents": 0.7438933253288269,
+    "dtype": null,
+    "shape": null
+   },
+   "512": {
+    "type": "float",
+    "contents": 0.6991466681162516,
+    "dtype": null,
+    "shape": null
+   },
+   "1024": {
+    "type": "float",
+    "contents": 0.7078079978624979,
+    "dtype": null,
+    "shape": null
+   },
+   "2048": {
+    "type": "float",
+    "contents": 0.7564266721407572,
+    "dtype": null,
+    "shape": null
+   },
+   "4096": {
+    "type": "float",
+    "contents": 2.6289066473642984,
+    "dtype": null,
+    "shape": null
+   },
+   "8192": {
+    "type": "float",
+    "contents": 17.650890986124676,
+    "dtype": null,
+    "shape": null
+   }
+  },
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Note: time is roughly constant when dimension is small, then cubic scaling.</p><h3>benchmarking_and_profiling</h3><h3>profiling</h3><p>While benchmarking looks at end-to-end time, profiling looks at where time is spent.</p><p>Independent of time, profiling also helps you understand what's going under the hood.</p><p>PyTorch has a built-in [profiler](https://pytorch.org/tutorials/recipes/recipes/profiler_recipe.html).</p><p>In your assignment, you will use nsight to get more details.</p><h2 id="s4">add(dim=2048)</h2><h3>run_operation2</h3><h3>profile</h3><h3>profiling</h3><p>----------------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  </p><p>Name    Self CPU %      Self CPU   CPU total %     CPU total  CPU time avg     Self CUDA   Self CUDA %    CUDA total  CUDA time avg    # of Calls  </p><p>----------------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  </p><p>void at::native::vectorized_elementwise_kernel&lt;4, at::native::CUDAFunctor_add&lt;float&gt;, std::array&lt;...         0.00%       0.000us         0.00%       0.000us       0.000us       4.833us       100.00%       4.833us       4.833us             1  </p><p>Activity Buffer Request        97.09%       1.961ms        97.09%       1.961ms       1.961ms       0.000us         0.00%       0.000us       0.000us             1  </p><p>cudaLaunchKernel         2.19%      44.216us         2.19%      44.216us      44.216us       0.000us         0.00%       0.000us       0.000us             1  </p><p>cudaDeviceSynchronize         0.72%      14.478us         0.72%      14.478us       7.239us       0.000us         0.00%       0.000us       0.000us             2  </p><p>----------------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  </p><p>Self CPU time total: 2.019ms</p><p>Self CUDA time total: 4.833us</p><p></p><h2 id="s5">matmul(dim=2048)</h2><p>--------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  </p><p>Name    Self CPU %      Self CPU   CPU total %     CPU total  CPU time avg     Self CUDA   Self CUDA %    CUDA total  CUDA time avg    # of Calls  </p><p>--------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  </p><p>cutlass3x_sm100_simt_sgemm_f32_f32_f32_f32_f32_64x64x16_1x1x1_3_nnn_align1_bias_f32_relu         0.00%       0.000us         0.00%       0.000us       0.000us     330.366us       100.00%     330.366us     330.366us             1  </p><p>cuLaunchKernelEx         1.30%      24.828us        99.23%       1.896ms       1.896ms       0.000us         0.00%       0.000us       0.000us             1  </p><p>Activity Buffer Request        97.93%       1.871ms        97.93%       1.871ms       1.871ms       0.000us         0.00%       0.000us       0.000us             1  </p><p>cudaDeviceSynchronize         0.77%      14.746us         0.77%      14.746us       7.373us       0.000us         0.00%       0.000us       0.000us             2  </p><p>--------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  </p><p>Self CPU time total: 1.910ms</p><p>Self CUDA time total: 330.366us</p><p></p><h2 id="s6">matmul(dim=128)</h2><p>--------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  </p><p>Name    Self CPU %      Self CPU   CPU total %     CPU total  CPU time avg     Self CUDA   Self CUDA %    CUDA total  CUDA time avg    # of Calls  </p><p>--------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  </p><p>cutlass3x_sm100_simt_sgemm_f32_f32_f32_f32_f32_32x32x16_1x1x1_3_nnn_align1_bias_f32_relu         0.00%       0.000us         0.00%       0.000us       0.000us       4.544us       100.00%       4.544us       4.544us             1  </p><p>cuLaunchKernelEx         1.48%      27.125us        99.19%       1.822ms       1.822ms       0.000us         0.00%       0.000us       0.000us             1  </p><p>Activity Buffer Request        97.72%       1.795ms        97.72%       1.795ms       1.795ms       0.000us         0.00%       0.000us       0.000us             1  </p><p>cudaDeviceSynchronize         0.81%      14.796us         0.81%      14.796us       7.398us       0.000us         0.00%       0.000us       0.000us             2  </p><p>--------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  </p><p>Self CPU time total: 1.837ms</p><p>Self CUDA time total: 4.544us</p><p></p><p>Observations:</p><p>- You can see which CUDA kernels are actually being called (the long names).</p><p>- Different CUDA kernels are invoked depending on the tensor dimensions.</p><p>Name of CUDA kernel tells us something about the implementation.</p><p>Example: cutlass3x_sm100_simt_sgemm_f32_f32_f32_f32_f32_64x64x16_1x1x1_3_nnn_align1_bi...</p><p>- cutlass: NVIDIA's CUDA library for linear algebra</p><p>- sm100: corresponds to the NVIDIA Blackwell architecture (B200)</p><p>- f32: float32</p><p>- 64x64x16: tile shape (more on this later)</p><h3>benchmarking_and_profiling</h3><p>Benchmark and profile your code!</p><h3>main</h3><h3>naive_vs_builtin_vs_compiled_gelu</h3><p>Let's benchmark and profile the [GeLU activation function](https://pytorch.org/docs/stable/generated/torch.nn.GELU.html).</p><pre>x = torch.tensor([1.])  # @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   1.0
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   1
+  ]
+ }
+}</pre><h3>naive_gelu</h3><h3>naive_vs_builtin_vs_compiled_gelu</h3><pre>y1 = naive_gelu(x)  # @inspect y1
+{
+ "y1": {
+  "type": "torch.Tensor",
+  "contents": [
+   0.8411920070648193
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   1
+  ]
+ }
+}</pre><h3>builtin_gelu</h3><h3>naive_vs_builtin_vs_compiled_gelu</h3><pre>y2 = builtin_gelu(x)  # @inspect y2
+{
+ "y2": {
+  "type": "torch.Tensor",
+  "contents": [
+   0.8411920070648193
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   1
+  ]
+ }
+}</pre><h3>check_equal_1d</h3><h3>naive_vs_builtin_vs_compiled_gelu</h3><pre>y3 = compiled_gelu(x)  # @inspect y3 @stepover
+{
+ "y3": {
+  "type": "torch.Tensor",
+  "contents": [
+   0.8411920070648193
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   1
+  ]
+ }
+}</pre><pre>naive_time = benchmark(run_operation1(dim=16384, operation=naive_gelu)) # @inspect naive_time @stepover
+{
+ "naive_time": {
+  "type": "float",
+  "contents": 3.8332692782084146,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>builtin_time = benchmark(run_operation1(dim=16384, operation=builtin_gelu)) # @inspect builtin_time @stepover
+{
+ "builtin_time": {
+  "type": "float",
+  "contents": 0.7309120098749796,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>compiled_time = benchmark(run_operation1(dim=16384, operation=compiled_gelu)) # @inspect compiled_time @stepover
+{
+ "compiled_time": {
+  "type": "float",
+  "contents": 1.0826133092244465,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>The builtin and compiled versions are significantly faster!</p><p>To understand why, let's look at the profiler to see where time is being spent.</p><h2 id="s7">naive_gelu</h2><p>----------------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  </p><p>Name    Self CPU %      Self CPU   CPU total %     CPU total  CPU time avg     Self CUDA   Self CUDA %    CUDA total  CUDA time avg    # of Calls  </p><p>----------------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  </p><p>void at::native::vectorized_elementwise_kernel&lt;4, at::native::BinaryFunctor&lt;float, float, float, ...         0.00%       0.000us         0.00%       0.000us       0.000us       1.378ms        40.71%       1.378ms     459.243us             3  </p><p>void at::native::vectorized_elementwise_kernel&lt;4, at::native::AUnaryFunctor&lt;float, float, float, ...         0.00%       0.000us         0.00%       0.000us       0.000us     926.785us        27.39%     926.785us     308.928us             3  </p><p>void at::native::vectorized_elementwise_kernel&lt;4, at::native::CUDAFunctor_add&lt;float&gt;, std::array&lt;...         0.00%       0.000us         0.00%       0.000us       0.000us     460.800us        13.62%     460.800us     460.800us             1  </p><p>void at::native::vectorized_elementwise_kernel&lt;4, at::native::tanh_kernel_cuda(at::TensorIterator...         0.00%       0.000us         0.00%       0.000us       0.000us     309.632us         9.15%     309.632us     309.632us             1  </p><p>void at::native::vectorized_elementwise_kernel&lt;4, at::native::CUDAFunctorOnSelf_add&lt;float&gt;, std::...         0.00%       0.000us         0.00%       0.000us       0.000us     309.280us         9.14%     309.280us     309.280us             1  </p><p>Activity Buffer Request        24.65%       1.372ms        24.65%       1.372ms       1.372ms       0.000us         0.00%       0.000us       0.000us             1  </p><p>cudaLaunchKernel        23.63%       1.315ms        23.63%       1.315ms     146.136us       0.000us         0.00%       0.000us       0.000us             9  </p><p>cudaDeviceSynchronize        51.72%       2.879ms        51.72%       2.879ms       1.439ms       0.000us         0.00%       0.000us       0.000us             2  </p><p>----------------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  </p><p>Self CPU time total: 5.566ms</p><p>Self CUDA time total: 3.384ms</p><p></p><h2 id="s8">builtin_gelu</h2><p>----------------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  </p><p>Name    Self CPU %      Self CPU   CPU total %     CPU total  CPU time avg     Self CUDA   Self CUDA %    CUDA total  CUDA time avg    # of Calls  </p><p>----------------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  </p><p>void at::native::vectorized_elementwise_kernel&lt;4, at::native::GeluCUDAKernelImpl(at::TensorIterat...         0.00%       0.000us         0.00%       0.000us       0.000us     304.640us       100.00%     304.640us     304.640us             1  </p><p>Activity Buffer Request        84.27%       1.618ms        84.27%       1.618ms       1.618ms       0.000us         0.00%       0.000us       0.000us             1  </p><p>cudaLaunchKernel        15.15%     291.008us        15.15%     291.008us     291.008us       0.000us         0.00%       0.000us       0.000us             1  </p><p>cudaDeviceSynchronize         0.57%      10.983us         0.57%      10.983us       5.492us       0.000us         0.00%       0.000us       0.000us             2  </p><p>----------------------------------------------------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  </p><p>Self CPU time total: 1.920ms</p><p>Self CUDA time total: 304.640us</p><p></p><h2 id="s9">compiled_gelu</h2><p>-----------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  </p><p>Name    Self CPU %      Self CPU   CPU total %     CPU total  CPU time avg     Self CUDA   Self CUDA %    CUDA total  CUDA time avg    # of Calls  </p><p>-----------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  </p><p>triton_poi_fused_add_mul_tanh_0         0.00%       0.000us         0.00%       0.000us       0.000us     342.178us       100.00%     342.178us     342.178us             1  </p><p>Activity Buffer Request        87.65%       1.652ms        87.65%       1.652ms       1.652ms       0.000us         0.00%       0.000us       0.000us             1  </p><p>cuLaunchKernel        11.77%     221.966us        11.77%     221.966us     221.966us       0.000us         0.00%       0.000us       0.000us             1  </p><p>cudaDeviceSynchronize         0.58%      10.907us         0.58%      10.907us       5.454us       0.000us         0.00%       0.000us       0.000us             2  </p><p>-----------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  </p><p>Self CPU time total: 1.885ms</p><p>Self CUDA time total: 342.178us</p><p></p><p>Notes:</p><p>- Naive implementation: multiple kernels, requires many reads/writes from/to HBM (**no fusion**).</p><p>- Builtin and compiled versions: one kernel (**kernel fusion**), one read from HBM, one write to HBM.</p><p>- The compiled kernel is a Triton kernel.</p><h3>main</h3><h3>triton_introduction</h3><figure><img alt="image-1390e250b108c0d04b315ac7995eccd0-https_docs_nvidia_com_cuda_parallel-threa" loading="lazy" src="../materials/lectures/var/files/image-1390e250b108c0d04b315ac7995eccd0-https_docs_nvidia_com_cuda_parallel-thread-execution__images_grid-with-CTAs_png"/></figure><p>In CUDA (developed by NVIDIA), specify what each thread does.</p><p>- Pros: fine-grained control</p><p>- Cons: need to manage more things (e.g., shared memory)</p><p>In Triton (developed by OpenAI), specify what each thread block does.</p><p>- Generally powerful enough (especially when getting started)</p><p>- Conceptual framework: load data into shared memory, operate on it, write back to global memory</p><h3>main</h3><h3>triton_gelu_example</h3><p>Let's write the Triton kernel for GeLU.</p><h3>triton_gelu</h3><pre>num_elements = x.numel()  # @inspect num_elements
+{
+ "num_elements": {
+  "type": "int",
+  "contents": 8192,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>num_blocks = triton.cdiv(num_elements, BLOCK_SIZE)  # @inspect num_blocks
+{
+ "num_blocks": {
+  "type": "int",
+  "contents": 8,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>triton_gelu_example</h3><p>Triton compiles down to PTX (parallel thread execution), an assembly language for GPUs.</p><p>We can see the PTX code generated by Triton.</p><p><a href="https://github.com/stanford-cs336/lectures/blob/main/var/triton_gelu-ptx.txt">[https://github.com/stanford-cs336/lectures/blob/main/var/triton_gelu-ptx.txt]</a></p><p>Observations:</p><p>- ld.global.* and st.global.* reads and writes from global memory</p><p>- %ctaid.x is block index, %tid.x is thread index</p><p>- %f* are floating point registers, %r* are integer registers</p><p>- One thread processes 8 elements at the same time (thread coarsening)</p><h3>main</h3><h3>triton_softmax_example</h3><p>So far, we've looked at elementwise operations in Triton (e.g., GeLU).</p><p>Now let us look at operations that aggregate over multiple values.</p><p>We will roughly follow the Triton fused softmax tutorial: </p><p><a href="https://triton-lang.org/main/getting-started/tutorials/02-fused-softmax.html">[https://triton-lang.org/main/getting-started/tutorials/02-fused-softmax.html]</a></p><p>Recall the softmax operation is used in attention and generating probabilities.</p><p>Exponentiate and normalize each row of a matrix:</p><p>[0 0 0]      =&gt;   [1/3 1/3 1/3]</p><p>[1 1 -inf]        [1/2 1/2 0  ]</p><p>Let's first start with the naive implementation and keep track of reads/writes.</p><h3>naive_softmax</h3><h3>triton_softmax_example</h3><pre>y1 = naive_softmax(x) # @inspect y1
+{
+ "y1": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    0.3333333432674408,
+    0.3333333432674408,
+    0.3333333432674408
+   ],
+   [
+    3.783505853677006e-44,
+    3.783505853677006e-44,
+    1.0
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   2,
+   3
+  ]
+ }
+}</pre><p>Now let us write the Triton kernel.</p><figure><img alt="triton-softmax.png" loading="lazy" src="../materials/lectures/images/triton-softmax.png"/></figure><h3>triton_softmax</h3><h3>triton_softmax_example</h3><pre>y2 = triton_softmax(x)  # @inspect y2
+{
+ "y2": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    0.3333333432674408,
+    0.3333333432674408,
+    0.3333333432674408
+   ],
+   [
+    3.783505853677006e-44,
+    3.783505853677006e-44,
+    1.0
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   2,
+   3
+  ]
+ }
+}</pre><h3>main</h3><h3>triton_row_sum_example</h3><p>In the softmax example, an entire row fits in a block, so the reduction happens within a block (handled by Triton).</p><p>What if the row doesn't fit in a block?</p><p>Example: 4096 columns, but block size is 1024...</p><p>Strategy:</p><p>- Break up row into tiles (4 in the example above)</p><p>- Each thread iterates over tiles and accumulates a sum</p><p>- Do final reduction (sum) over accumulators of each thread (shared memory or warp shuffles)</p><p>Consider the simpler example (row sum instead of softmax):</p><pre>x = torch.tensor([[1., 2, 3, 4], [5, 6, 7, 8]], device=cuda_if_available())  # @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    1.0,
+    2.0,
+    3.0,
+    4.0
+   ],
+   [
+    5.0,
+    6.0,
+    7.0,
+    8.0
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   2,
+   4
+  ]
+ }
+}</pre><h3>builtin_row_sum</h3><h3>triton_row_sum_example</h3><pre>y1 = builtin_row_sum(x)  # @inspect y1
+{
+ "y1": {
+  "type": "torch.Tensor",
+  "contents": [
+   10.0,
+   26.0
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   2
+  ]
+ }
+}</pre><figure><img alt="triton-row-sum.png" loading="lazy" src="../materials/lectures/images/triton-row-sum.png"/></figure><h3>triton_row_sum</h3><h3>triton_row_sum_example</h3><pre>y2 = triton_row_sum(x)  # @inspect y2
+{
+ "y2": {
+  "type": "torch.Tensor",
+  "contents": [
+   10.0,
+   26.0
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   2
+  ]
+ }
+}</pre><h3>main</h3><h3>triton_matmul_relu_example</h3><p>Matrix multiplication is the bread and butter of deep learning.</p><h3>naive_matmul_relu</h3><h3>triton_matmul_relu_example</h3><p>How should we build a matmul kernel?</p><p>|        k                  n                     </p><p>|   [ A1 A2 A3 ]       [ B1 B2 B3 ]   [ C1 C2 C3 ]</p><p>| m [ A4 A5 A6 ]  *  k [ B4 B5 B6 ] = [ C4 C5 C6 ]</p><p>|   [ A7 A8 A9 ]       [ B7 B8 B9 ]   [ C7 C8 C9 ]</p><p>**Naive approach:**</p><p>Fix any (m, n).</p><p>For each k:</p><p>- Read A[m, k] and B[k, n] from HBM.</p><p>- Multiply and accumulate.</p><p>Write result to C[m, n] in HBM.</p><p>Bottleneck: M K N reads, M N writes</p><p>Arithmetic intensity: O(1)</p><p>Computing C4 and C5 both need A4, A5, A6.</p><p>Can we read A4, A5, A6 from HBM once to compute both?</p><p>Answer: yes, using shared memory!</p><p>**Idealized approach:**</p><p>- Load all of A and B into shared memory, then compute C.</p><p>- Now we get M K + K N reads and M N writes.</p><p>- This yields the idealized O(N) arithmetic intensity from before.</p><p>- However, A and B are usually too large to fit in shared memory.</p><p>**Tiling:**</p><figure><img alt="gemm_tiled.png" loading="lazy" src="../materials/lectures/images/gemm_tiled.png"/></figure><p>Key idea: divide the matrix C into output tiles (thread blocks).</p><p>Fix an output tile in C.</p><p>For each pair of (row tile of A, column tile of B):</p><p>- Load the corresponding A tile and B tile from HBM into shared memory.</p><p>- Perform matrix multiplication on the tiles.</p><p>- Accumulate into the partial sum (in shared memory).</p><p>Write output tile to HBM.</p><p>Arithmetic intensity: O(tile_size).</p><p>Bonus:</p><p>- Often, you want to apply an elementwise activation function.</p><p>- Example: GeLU(A @ B)</p><p>- Solution: kernel fusion!</p><p>**Implementation.**</p><p>Review: each matrix is linearized in memory</p><pre>x = torch.tensor([[0., 1, 2, 3], [4, 5, 6, 7]])  # @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   [
+    4.0,
+    5.0,
+    6.0,
+    7.0
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   2,
+   4
+  ]
+ }
+}</pre><pre>stride_row, stride_col = x.stride()  # @inspect stride_row stride_col
+{
+ "stride_row": {
+  "type": "int",
+  "contents": 4,
+  "dtype": null,
+  "shape": null
+ },
+ "stride_col": {
+  "type": "int",
+  "contents": 1,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>index = row * stride_row + col * stride_col  # @inspect index
+{
+ "index": {
+  "type": "int",
+  "contents": 6,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>triton_matmul_relu</h3><h3>triton_matmul_relu_example</h3><h3>main</h3><p>Summary:</p><p>- Know the programming model (PyTorch, Triton, PTX) to give you correctness</p><p>- Understand the hardware (SMs, warps, occupancy, bank conflicts, etc.) to optimize performance</p><p>- Benchmark to understand scaling</p><p>- Profile to see what's being executed for how long</p><p>- Triton: think in terms of thread blocks (read to shared memory, do stuff (fusion), write back HBM)</p><p>- Examples: GeLU (elementwise), softmax (row-wise), row sum (baby tiling), matmul (tiling)</p><p>Next time: more than one GPU!</p></article></main></body></html>

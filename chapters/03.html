@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/><title>Transformer 架构与超参数 · CS336 中文讲义</title><link href="../assets/reader.css" rel="stylesheet"/></head><body><main class="reader"><nav class="crumb"><a href="../index.html">全课程目录</a></nav><p class="eyebrow">第 03 讲　/　4 月 6 日　/　Tatsunori Hashimoto</p><h1>Transformer 架构与超参数</h1><div class="links"><a href="../materials/lectures/lecture_03.pdf">幻灯片 PDF</a> <a href="../transcripts/03.html">带时间戳逐字稿</a> <a href="https://www.youtube.com/watch?v=lVynu4bo1rY">官方回放</a></div><details class="toc"><summary>本页目录</summary><a href="#s1">沿着一个解码器块走一遍</a><a href="#s2">把归一化放在哪里</a><a href="#s3">SwiGLU 与隐藏层宽度</a><a href="#s4">RoPE 为什么让相对位置进入分数</a><a href="#s5">为什么要共享 KV 头</a><a href="#s6">选择超参数时把代价写出来</a><a href="#s7">幻灯片逐段阅读</a></details><article><h2 id="s1">沿着一个解码器块走一遍</h2>
+<p>设一段序列有 S 个位置，模型宽度 d，残差流 X 的形状为 [S,d]。每个位置先归一化再投影出查询 Q、键 K、值 V。单头的分数矩阵为 QKᵀ/√d<sub>h</sub>；对未来位置加 −∞ 掩码，再逐行 softmax、乘 V，就得到各个位置从历史取回的信息。拼接各头、做输出投影、加回残差。接下来前馈网络逐位置读写残差流。这样一层里，注意力负责位置间的信息交换，前馈网络负责各位置内的非线性变换。</p>
+<pre><code>U = X + Attention(Norm₁(X))
+Y = U + FeedForward(Norm₂(U))</code></pre>
+<p>这是串行 Pre-Norm 块。若第二条分支也只读取同一个归一化 X，两条分支便可并行，但前馈层要等到下一层才能看到本层注意力汇入的信息。对齐计算预算和深度再比较，才能分辨结构调整与实现效率的影响。<a href="../materials/lectures/lecture_03.pdf">第 3 讲课件，第 3–4、27–29 页</a></p>
+<h2 id="s2">把归一化放在哪里</h2>
+<p>Post-Norm 计算 Norm(x+F(x))，Pre-Norm 计算 x+F(Norm(x))。后者的雅可比矩阵含一个恒等项，梯度可沿残差流跨过多个子层。Xiong 等在特定初始化和均值场假设下分析出，原始 Post-LN 靠近输出层的参数具有较大的初始期望梯度；他们的实验表明某些 Pre-LN 配置可去掉学习率预热。扩大深度、改变优化器或批量后，仍要独立测量训练稳定性。<a href="https://proceedings.mlr.press/v119/xiong20b.html">Xiong 等，ICML 2020</a></p>
+<p>标准 LayerNorm 对每个 token 的特征减去均值，再除以标准差（加稳定项），最后做学习到的缩放、平移。常见的无偏置 RMSNorm 为 γ⊙x/√(mean(x²)+ε)。例如 x=(3,4)，忽略 ε 并令 γ=1，RMS 为 √12.5，两项经缩放均为正，而 LayerNorm 去均值后符号相反。计算时常用较高精度累加平方和；归一化调节每个 token 的数值尺度，访存和核函数实现仍会决定速度。<a href="https://arxiv.org/abs/1910.07467">Zhang 与 Sennrich，RMSNorm</a></p>
+<h2 id="s3">SwiGLU 与隐藏层宽度</h2>
+<p>普通 FFN 有两个权重矩阵，先从 d 映到 m，再从 m 映回 d，主体参数量是 2dm。SwiGLU 使用三块矩阵，两路独立投影分别产生门和内容，计算 [SiLU(xW<sub>g</sub>) ⊙ (xW<sub>u</sub>)]W<sub>d</sub>，其中 SiLU(a)=a·sigmoid(a)。保留三路同样的中间宽度会增加参数量。若普通 FFN 的 m=4d，想保持相同参数预算，应令 3dm′=8d²，即 m′≈8d/3。实际会根据硬件对齐调整到合适的整数。</p>
+<p>例如 d=768 时，普通 m=3072 与门控 m′=2048 都有 4,718,592 个主体权重。这能控制比较中的一个变量，仍须检查激活保存量、实际吞吐和验证损失。原论文使用可比参数与计算预算做了消融，部分门控变体在其任务上更好。<a href="https://arxiv.org/abs/2002.05202">Shazeer，GLU Variants Improve Transformer</a></p>
+<h2 id="s4">RoPE 为什么让相对位置进入分数</h2>
+<p>把每头的偶数维特征两两配对，将第 i 对在位置 t 的二维向量旋转 tθᵢ。对在位置 m 的查询 q 和位置 n 的键 k，同一对的点积为 (R(mθ)q)ᵀR(nθ)k=qᵀR((n−m)θ)k。推导只用到旋转矩阵正交、同一平面内旋转角可相加。若 q=k=(1,0)，得分正好是 cos((n−m)θ)。多对维度用不同频率覆盖不同距离。应用于查询和键之后才做点积，值向量无需跟着旋转。<a href="https://arxiv.org/abs/2104.09864">Su 等，RoFormer §3</a> · <a href="https://www.youtube.com/watch?v=lVynu4bo1rY&amp;t=2094s">回放 34:54 · 不同位置的旋转</a></p>
+<p>位置函数能对更大的 t 求值，模型在训练长度以外的任务质量还取决于所见相位和数据。实现时检查维度配对约定、一条序列内部的 position ID 及增量生成的偏移。对同一前缀，整段前向和逐 token 前向在同一位置的输出应在数值容差内吻合。</p>
+<h2 id="s5">为什么要共享 KV 头</h2>
+<p>增量解码时每一步只增加一个查询，但须读取先前位置的键和值。设层数 L、批量 B、上下文 S、键值头数 H<sub>kv</sub>、每头宽度 d<sub>h</sub>、每元素 b 字节，忽略分页与对齐开销，缓存容量是 2LBSH<sub>kv</sub>d<sub>h</sub>b。普通多头注意力每个查询头有专属 KV，GQA 由一组查询头共享一组 KV，MQA 令所有查询头共享一组。例取 L=32、B=1、S=8192、b=2、d<sub>h</sub>=128，32 个 KV 头需 4 GiB，8 个需 1 GiB。</p>
+<p id="check-3"><strong>术语核查。</strong>课件第 61 页用「one dimension」简述 MQA。原论文所说的「单」指 KV <strong>头的个数</strong>；单个键仍是一个 d<sub>h</sub> 维向量。GQA 论文在其模型上报告了靠近多头质量的结果，更换任务与实现后，实际精度和解码加速均需实测。<a href="https://arxiv.org/abs/2305.13245">Ainslie 等，GQA</a> · <a href="../materials/lectures/lecture_03.pdf">课件第 58–66 页</a></p>
+<h2 id="s6">选择超参数时把代价写出来</h2>
+<ul><li><strong>宽度、深度、词表。</strong>固定参数量时，增加层数通常要缩小宽度，带来更多串行依赖；增加词表使嵌入或输出层按 Vd 增长，同时可能缩短序列。固定 H×d<sub>h</sub>=d 是常用设计，可以放宽。</li><li><strong>训练正则与数值稳定。</strong>Dropout 在训练时随机屏蔽一些激活，权重衰减作用于参数更新；小数据微调与海量单轮预训练的过拟合程度很不相同。softmax 减行最大值可避免指数上溢，QK 归一化限制注意力尺度，z-loss 对输出 logits 的 logsumexp 平方加惩罚；三者作用位置不同。</li><li><strong>长上下文。</strong>窗口宽 w 的层每个位置最多看 w 个键，算术成本约随 Sw 增长。多层可逐步传播远处信息，间隔加入全局注意力层可缩短传播路径。应记录全局层的比例，因为这些层仍保留二次项。</li></ul>
+<details><summary>自测 · 把激活换成门控，同时保持宽度，会怎样影响一次实验？</summary><p>忽略偏置，FFN 参数从 2dm 增到 3dm，矩阵乘计算也增加约一半。若验证损失降低，参数和计算预算的变化都是解释之一。可以按 2/3 比例缩小中间宽度做等参数对照。</p></details>
+<details><summary>自测 · KV 头数缩至四分之一，整个模型能否用四分之一显存？</summary><p>这个比例适用于同精度、同长度下的 KV 缓存。模型还有参数、临时张量和服务端预留内存。逐项相加才能估算能同时容纳多少请求。</p></details>
+<h2 id="s7">幻灯片逐段阅读</h2>
+<div class="scroll"><table><thead><tr><th>PDF 页码</th><th>阅读要点</th></tr></thead><tbody>
+<tr><td><a href="../materials/lectures/lecture_03.pdf#page=1">1–9</a></td><td><strong>从发布模型反推设计选择。</strong>先区分原始 Transformer 的配置与作业采用的配置。多个模型沿用同一个选择说明它可用；其单独贡献还需用同预算消融来识别。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_03.pdf#page=10">10–19</a></td><td><strong>归一化的位置、计算与偏置。</strong>非残差分支末端也能放 norm，双归一化可使分支输入、输出各受约束；画出加号与 norm 的先后顺序可以消除名称歧义。少用偏置能简化执行，但同 FLOPs 下所省的时间依赖实现。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_03.pdf#page=20">20–29</a></td><td><strong>激活、门与并行块。</strong>比较 ReLU 截断、GeLU 平滑加权与 GLU 两路相乘。并行注意力和 FFN 共享原始输入，改变块内依赖关系。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_03.pdf#page=30">30–35</a></td><td><strong>位置表示与 RoPE 实现。</strong>先比较加法位置向量与旋转，再手算一对特征。编码的正余弦可预先计算，实际旋转仍要按位置和通道对齐。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_03.pdf#page=36">36–47</a></td><td><strong>宽度、头、深宽比与词表。</strong>看 T5 等例外配置时，记录 FFN 宽度、头维数、总投影宽度与参数规模。更深模型的层间串行路径更长，多语言词表会改变输出层预算。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_03.pdf#page=48">48–51</a></td><td><strong>Dropout 与权重衰减。</strong>即使训练集很大，权重衰减仍可能通过改变参数范数影响有效步幅；应同时观察优化轨迹与独立验证集。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_03.pdf#page=52">52–56</a></td><td><strong>注意力与输出分数的稳定性。</strong>z-loss 锚定 logsumexp 的尺度，QK norm 作用在查询和键上；soft-capping 常用 c·tanh(x/c)，直接把送进 softmax 的分数限制在有限范围。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_03.pdf#page=57">57–63</a></td><td><strong>逐 token 生成与 KV 共享。</strong>算一次生成新增的查询数和需要重新读取的历史 KV 数。比较 MHA、MQA 和 GQA 时保持上下文、头宽与硬件实现可比。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_03.pdf#page=64">64–67</a></td><td><strong>滑窗与全局层交替。</strong>一层局部窗口只连附近的位置；用层数传播或间歇的全局层提供远距离连接。看具体模型的窗口与层表，再估算缓存和算力。</td></tr>
+</tbody></table></div>
+</article><nav class="pager"><a href="02.html">← 张量、计算量与显存</a><a href="04.html">注意力替代方案与混合专家 →</a></nav></main></body></html>

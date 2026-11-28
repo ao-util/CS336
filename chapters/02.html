@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/><title>张量、计算量与显存 · CS336 中文讲义</title><link href="../assets/reader.css" rel="stylesheet"/></head><body><main class="reader"><nav class="crumb"><a href="../index.html">全课程目录</a></nav><p class="eyebrow">第 02 讲　/　4 月 1 日　/　Percy Liang</p><h1>张量、计算量与显存</h1><div class="links"><a href="../originals/lecture_02.html">课堂演示 · 离线图文</a> <a href="../materials/lectures/lecture_02.py">讲义源码</a> <a href="../originals/lecture_02_recording.html">录制版演示</a> <a href="../transcripts/02.html">带时间戳逐字稿</a> <a href="https://www.youtube.com/watch?v=kuYAsz7zspQ">官方回放</a></div><details class="toc"><summary>本页目录</summary><a href="#s1">先标形状，再算资源</a><a href="#s2">推导训练的 6ND 估算</a><a href="#s3">算术强度与屋顶线</a><a href="#s4">训练峰值显存怎样拆账</a><a href="#s5">核查 · 利用率公式缺少什么条件</a><a href="#s6">课堂代码逐段阅读</a></details><article><h2 id="s1">先标形状，再算资源</h2>
+<p>记批大小为 B，序列长度为 S，头数为 H，每头宽度为 d。一个形状为 [B,S,H,d] 的 BF16 张量，逻辑大小是 2BSHd 字节。以 B=4、S=512、H=8、d=64 为例，恰好是 2 MiB。逻辑大小有时会重复计算共享存储的视图，GPU 的分配器还会保留空闲内存，三者应分别记录。</p>
+<p>写注意力时先在纸上给轴命名。把 [B,S,Hd] 重排为 [B,H,S,d]，再用相同的头和特征轴将查询与键收缩，才得到每个样本、每个头各自的分数。仅在两条 S 轴碰巧相等的方阵上测试，可能发现不了把查询和键颠倒的错误。用两个不同序列长度验算更直观。</p>
+<pre><code># q 的四个轴为 batch, head, query, feature
+# k 的四个轴为 batch, head, key,   feature
+score = torch.einsum("bhid,bhjd-&gt;bhij", q, k)
+# 当 query=3、key=5 时，每行有 5 个候选位置。</code></pre>
+<p>广播会让同一个向量参与多个位置的运算。转置通常只改形状和步长；若下一步要求连续布局，显式拷贝或算子内部的重新排列可能增加开销。读 <code>shape</code>、<code>stride()</code>、<code>element_size()</code> 可以回答三个不同的问题。<a href="../originals/lecture_02-code.html#L202">课件 · tensor_einops</a> · <a href="https://www.youtube.com/watch?v=kuYAsz7zspQ&amp;t=1519s">回放 25:19 附近 · 拆出 head 轴</a></p>
+<h2 id="s2">推导训练的 6ND 估算</h2>
+<p>设 X 为 m×k，W 为 k×n，输出 Y=XW。一个输出元素是 k 次乘法和 k−1 次加法，共 mn(2k−1) 次，常近似为 2mkn FLOPs。反向传播已知 G=∂L/∂Y，求 ∂L/∂X=GWᵀ 和 ∂L/∂W=XᵀG，各需约 2mkn。因此一个参与两次反传矩阵乘的权重元素，每处理一个输入位置，约消耗 6 FLOPs。</p>
+<p>对于主要参数都在稠密投影中的模型，D 个训练 token、N 个这类参数合计约 6ND。这个近似忽略非参数化的注意力矩阵乘、逐元素运算、重算、部分嵌入查表及优化器更新。长序列的分数计算随 S² 增长，稀疏专家模型只激活一部分参数，两者都需要重新分项。把总 FLOPs 除以「卡数 × 匹配精度的单卡峰值 × 实测利用率」，可估算连续训练时间。</p>
+<p>例如 N=10⁹、D=10¹⁰ 时，近似工作量是 6×10¹⁹ FLOPs。若 8 张卡平均每张实际完成 100 TFLOP/s 的模型有效运算，理想连续时间为 75,000 秒，约 20.8 小时。这个已折算的吞吐不要再乘一次利用率；存档、评估、调度和故障所占时间需另记。</p>
+<h2 id="s3">算术强度与屋顶线</h2>
+<p>选定 HBM 与片上内存之间的边界。令工作量为 F，流量为 Q 字节，峰值算力为 P、带宽为 W。最低耗时为 max(F/P,Q/W)，相应的吞吐上界是 min(P,W×F/Q)。F/Q 称算术强度；与机器比值 P/W 比较，可以先判断应优先减少运算还是减少搬运。</p>
+<div class="scroll"><table><thead><tr><th>BF16 工作负载</th><th>以最少 HBM 搬运量估算</th><th>大尺寸时的强度</th></tr></thead><tbody>
+<tr><td>独立逐元素 ReLU</td><td>每元素读写共 4 字节</td><td>若把比较记作一次操作，约 0.25 操作/字节</td></tr>
+<tr><td>n×n 矩阵乘一个向量</td><td>读矩阵 2n² 字节，向量读写共 4n 字节</td><td>约 1 FLOP/字节</td></tr>
+<tr><td>两个 n×n 矩阵相乘</td><td>各输入读一次，输出写一次，共 6n² 字节</td><td>约 n/3 FLOP/字节</td></tr></tbody></table></div>
+<p>从一个向量改成多个向量一起乘，权重可获得复用。这解释了推理的小批量逐 token 解码与大批量训练为何会有不同瓶颈。实际流量受缓存和分块影响，小矩阵还可能受启动延迟限制。<a href="https://jax-ml.github.io/scaling-book/roofline/">Google DeepMind/JAX，How to Scale Your Model · Rooflines</a></p>
+<h2 id="s4">训练峰值显存怎样拆账</h2>
+<p>把显存分为权重、梯度、优化器状态、保存的激活、临时工作区。如果权重和梯度均为 BF16、Adam 的两份矩估计为 FP32，每参数的持久项是 2+2+4+4=12 字节。若另留 FP32 主权重，就增至 16 字节。用 8 张卡的总容量除以这个数，还隐含上述状态已充分分片；普通的数据并行会在各卡上复制权重，容量不能直接相加。BF16 与 FP16 同为 2 字节，BF16 的指数更多，FP16 在 1 附近的间距更小。自动混合精度按算子选择计算类型，不会自动承诺这种固定的持久状态布局。</p>
+<p>要减少激活，可拆微批。每个微批各做前向、反向，把梯度相加，完成一个有效批量时再更新参数并清零。若微批内有效 token 数不同，按有效 token 数加权，以免短句偏重。另一方法是按段保存激活边界，反向时重算段内激活。对于 L 个大小相同的串行层，每 k 层保存一份边界，峰值激活数量级约 L/k+k；取 k≈√L 可以取得平衡。权重和优化器状态仍占用显存。<a href="../originals/lecture_02-code.html#L718">课件 · gradient_accumulation 与 activation_checkpointing</a></p>
+<h2 id="s5">核查 · 利用率公式缺少什么条件</h2>
+<p id="check-2">课件 <code>roofline_plots()</code> 把利用率写成 min(1, 算术强度/机器强度)。按上面的时间下界推导，这个比值给出理想屋顶线下的<strong>上界</strong>。实际模型 FLOPs 利用率（MFU）用所选口径的有效 FLOPs 除以实测耗时和理论峰值。访存不连续、核函数启动和通信等待都能让测量值落在屋顶线以下。报告时应给出 FLOPs 口径、峰值精度和所测时间段。<a href="../originals/lecture_02-code.html#L471">课件原位置</a> · <a href="https://jax-ml.github.io/scaling-book/roofline/#where-does-the-time-go">屋顶线的时间界与假设</a></p>
+<details><summary>自测 · 四个微批的损失均值可以直接相加吗？</summary><p>若各有相同数量的有效 token，要除以 4 才得到整批均值的梯度。若 token 数不等，应累计各批的损失总和并除以全批有效 token 数。参数更新、梯度裁剪以及学习率步进按有效批次进行。</p></details>
+<details><summary>自测 · HBM 带宽为 3 TB/s，强度为 5 FLOP/字节，能兑现 1 PFLOP/s 吗？</summary><p>这项运算的带宽屋顶是 3×5=15 TFLOP/s，约为该算力峰值的 1.5%。想提高这项上界，可考虑融合前后算子复用输入，使实际搬运的字节数下降。</p></details>
+<h2 id="s6">课堂代码逐段阅读</h2>
+<div class="scroll"><table><thead><tr><th>源文件行号</th><th>阅读要点</th></tr></thead><tbody>
+<tr><td><a href="../originals/lecture_02-code.html#L16">16–88</a></td><td><strong>训练时间与参数上界。</strong>从 token 数和参数数估算算力预算，把设备型号、稠密峰值、利用率与有效时间分别写在等式里。</td></tr>
+<tr><td><a href="../originals/lecture_02-code.html#L89">89–201</a></td><td><strong>张量、精度和设备。</strong>在小张量上看 FP16 的下溢；BF16 的指数位较多，FP8 和块级 FP4 再牺牲精度换容量。主机到设备的复制也计入数据移动。</td></tr>
+<tr><td><a href="../originals/lecture_02-code.html#L202">202–278</a></td><td><strong>einsum、reduce、rearrange。</strong>收缩消去共享轴，归约将指定轴聚合，重排只改变轴组织。把一个头拆成两个维度时要明确每一维的大小。</td></tr>
+<tr><td><a href="../originals/lecture_02-code.html#L279">279–483</a></td><td><strong>FLOPs 与强度。</strong>先算一个输出元素的工作量再乘形状；依次比较逐元素函数、点积、矩阵向量乘和矩阵乘何时能复用权重。</td></tr>
+<tr><td><a href="../originals/lecture_02-code.html#L484">484–601</a></td><td><strong>反传与深层网络。</strong>从标量损失向后传播，局部矩阵乘的梯度需要哪些前向输入，决定了哪些激活要保存；多层中同类成本会重复出现。</td></tr>
+<tr><td><a href="../originals/lecture_02-code.html#L602">602–717</a></td><td><strong>优化器和一次更新。</strong>AdaGrad 给每个参数累计历史平方梯度，用以调整后续步幅；其状态本身是与参数同形状的数组。检查训练循环何时产生梯度、何时读取与清零。</td></tr>
+<tr><td><a href="../originals/lecture_02-code.html#L718">718–855</a></td><td><strong>累积、重算与测量。</strong>微批缩小峰值激活；检查点用额外前向换更少的保留张量。末尾辅助函数把 dtype 和具体设备对应的峰值放入利用率计算。</td></tr>
+</tbody></table></div>
+</article><nav class="pager"><a href="01.html">← 课程全景与字节对编码</a><a href="03.html">Transformer 架构与超参数 →</a></nav></main></body></html>

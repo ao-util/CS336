@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/><title>GPU、TPU 与内存层次 · CS336 中文讲义</title><link href="../assets/reader.css" rel="stylesheet"/></head><body><main class="reader"><nav class="crumb"><a href="../index.html">全课程目录</a></nav><p class="eyebrow">第 05 讲　/　4 月 13 日　/　Tatsunori Hashimoto</p><h1>GPU、TPU 与内存层次</h1><div class="links"><a href="../materials/lectures/lecture_05.pdf">幻灯片 PDF</a> <a href="../transcripts/05.html">带时间戳逐字稿</a> <a href="https://www.youtube.com/watch?v=izZba4UA7iY">官方回放</a></div><details class="toc"><summary>本页目录</summary><a href="#s1">一条 GPU 指令怎样处理一批数据</a><a href="#s2">五种改变运行时间的方式</a><a href="#s3">用一个矩阵乘算出分块收益</a><a href="#s4">在线 softmax 怎样省下注意力矩阵</a><a href="#s5">核查 · 强度的单位和注意力的计算量</a><a href="#s6">幻灯片逐段阅读</a></details><article><h2 id="s1">一条 GPU 指令怎样处理一批数据</h2>
+<p>CPU 追求单条执行流的低延迟；GPU 将大量算术单元组织成多个流式多处理器（SM），依靠许多可调度的线程隐藏等待。CUDA 核函数启动后，一个 grid 包含许多线程块，线程块会被分配到 SM 上。在 NVIDIA GPU 上，线程以 32 个为一组的 warp 调度。一个线程有私有寄存器，同一块的线程可借共享内存交换数据；全局内存容量大，数据要穿过缓存层次才能到达运算单元。</p>
+<p>例如处理一百万个元素，按每块 256 个线程、每线程一个元素分工，需向上取整得到 3907 个块。最后一块检查索引以免越界。一个 warp 内若数据决定不同控制路径，硬件可能先执行一部分线程的路径，再执行另一部分，活跃通道变少。相同的分支若整组线程结果一致，就不会产生这种分歧成本。<a href="https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html">NVIDIA CUDA Best Practices Guide · Memory Optimizations 与 Branching and Divergence</a></p>
+<p>矩阵乘很特殊，张量核心一次完成小块矩阵的乘加，适用的形状、类型和布局取决于硬件。TPU 也用专用阵列、高带宽内存与片上缓冲来提高矩阵运算的吞吐。第一代 TPU 论文描述了脉动阵列中操作数按节拍流动、局部累加的设计；其中的位宽和阵列参数针对当时的推理芯片，后代设备需要查相应规格。<a href="https://arxiv.org/abs/1704.04760">Jouppi 等，第一代 TPU 的架构与实测</a></p>
+<h2 id="s2">五种改变运行时间的方式</h2>
+<ol><li><strong>低精度。</strong>每元素从 4 字节减至 2 字节，固定形状下搬运量随之下降，合适的矩阵乘还可能进入更快的专用单元。低位宽会损失精度或范围，块级缩放让邻近值共享一个尺度。激活矩阵转置后分组可能发生变化，简单移动量化后整数的布局未必等价于在新布局重新量化。</li>
+<li><strong>融合。</strong>令 y=g(f(x))。若 f 和 g 分两次独立启动，至少有 x 读取、中间结果写回与读出、y 写回。逐元素融合可把中间结果留在寄存器，理想情况下只需一读一写，还少一次启动。若寄存器压力导致溢出，收益会缩小。</li>
+<li><strong>重算。</strong>反向传播若需要某个便宜的逐元素函数值，保存它会增加一次写和一次读。只保存其输入、反向时再算一次，有机会用富余算术吞吐换带宽或显存容量。</li>
+<li><strong>合并访存。</strong>在行主序二维数组 A 中，warp 的连续线程访问 A[r,c+lane] 指向相邻地址，一般可合并成较少的内存事务；换成 A[r+lane,c] 则间隔一整行，需更多事务。关键是同一次指令里相邻线程的地址，单个线程随循环连续读取并不充分。</li>
+<li><strong>分块复用。</strong>计算一个输出小方块，取相应的两个输入块，分摊给块内线程重复使用。分块大小影响每次搬运的复用次数，也增加共享内存或寄存器占用，可能降低同时驻留块数。</li></ol>
+<h2 id="s3">用一个矩阵乘算出分块收益</h2>
+<p>计算 T×T 的输出块，每轮沿收缩维取深度 T 的两个输入块。读入 2T² 个元素，完成 T³ 次乘加，约 2T³ FLOPs。若输入每元素 b 字节，暂忽略输出写回与缓存，算术强度约为 T/b FLOP/字节。BF16、T=32 时约为 16 FLOP/字节。较大的 T 增加复用，超出片上容量就不能继续这样增长。矩阵边长和 tile 边长不能整除时还会出现尾块，只完成部分有效运算。</p>
+<p>课件第 48 页给出一个看似反常的例子。使用 256×128 输出块时，1792×1792 矩阵恰有 7×14=98 块；将边长加一，变成 8×15=120 块。若每个 SM 同时运行一个块、共 108 个 SM，第二种形状会产生额外一轮不满的调度。实际是否跨越这道台阶，依赖核函数选择、每 SM 驻留块数和边块成本。<a href="../materials/lectures/lecture_05.pdf">课件第 40–48 页</a> · <a href="https://www.youtube.com/watch?v=izZba4UA7iY&amp;t=4074s">回放 1:07:54 · 矩阵边长与吞吐</a></p>
+<h2 id="s4">在线 softmax 怎样省下注意力矩阵</h2>
+<p>给定某个查询，注意力输出是 Σ exp(sⱼ)vⱼ / Σ exp(sⱼ)。常规稳定化处理要减去全行最大值。分块读取时，下一个块可能带来更大的最大值，因此需要把旧的和换到新的基准。已经处理的非空块保存 (m,ℓ,u)，其中 m 为最大分数、ℓ=Σexp(s−m)、u=Σexp(s−m)v。新非空块得到 (m′,ℓ′,u′)，令 M=max(m,m′)，则合并规则为</p>
+<pre><code>ℓ_new = exp(m−M) ℓ + exp(m′−M) ℓ′
+u_new = exp(m−M) u + exp(m′−M) u′
+output = u_new / ℓ_new</code></pre>
+<p>按块合并等价于重新用同一最大值缩放每一项。若两个分数分别是 0 和 ln 2，标量值为 4 和 7，两个块各自产生 (0,1,4)、(ln 2,1,7)，合并后 ℓ=1.5、u=9、输出 6，与 (4+2×7)/3 一致。遇到因果掩码屏蔽的整块可跳过。FlashAttention 将这一归约与分块矩阵乘组合，使完整的分数矩阵和概率矩阵不用写入 HBM，反向还可从保存的归一化统计量重算概率。<a href="https://arxiv.org/abs/1805.02867">Milakov 与 Gimelshein，在线归一化</a> · <a href="https://arxiv.org/abs/2205.14135">Dao 等，FlashAttention，算法 1</a></p>
+<h2 id="s5">核查 · 强度的单位和注意力的计算量</h2>
+<p id="check-5">第 25 页 ReLU 示例列出 8 bytes/FLOP 和 4 bytes/FLOP。按第 2 讲的算术强度定义「工作量/流量」，应取倒数。独立输出的 FP32 ReLU 每元素读写共 8 字节，计一次比较时是 <strong>1/8 操作/字节</strong>，FP16 是 <strong>1/4 操作/字节</strong>。这里的比较也不能直接套用张量核心的矩阵乘峰值。<a href="../materials/lectures/lecture_05.pdf">课件第 25 页</a> · <a href="https://jax-ml.github.io/scaling-book/roofline/">JAX 屋顶线定义</a></p>
+<p>第 51 页将注意力概括为三次矩阵乘。若 Q、K、V 已给定，标准核心表达式 softmax(QKᵀ/√d)V 中有<strong>两次</strong>矩阵乘；计算三种投影以及最终输出投影要另外计入。FlashAttention 保留所有因果允许的位置对，稠密核心的算术复杂度仍约 O(S²d)。减少 HBM 流量和峰值工作区，已经足以让相同的数学运算更快。<a href="https://arxiv.org/abs/2205.14135">FlashAttention，§2–3</a></p>
+<p id="check-6"><strong>型号核查。</strong>约 10:07 的英文自动字幕把 A100 与 128 个 SM 连在一起。NVIDIA 给出的两个数字分别是完整 GA100 设计的 128 个 SM，以及 A100 产品实际启用的 108 个 SM；课件第 48 页的分块案例使用了 108。计算设备并发量应取具体产品值。<a href="https://developer.nvidia.com/blog/nvidia-ampere-architecture-in-depth/">NVIDIA Ampere 架构说明，图 4</a> · <a href="https://www.youtube.com/watch?v=izZba4UA7iY&amp;t=604s">回放约 10:04</a></p>
+<p id="check-7"><strong>格式核查。</strong>第 29 页标题写 MXFP4，正文却配了每 16 个值一个 E4M3 尺度的描述。NVIDIA 表 1 将后者列为 NVFP4；MXFP4 每 32 个值共享一个二的幂次尺度。计算每参数实际存储量时，还要把尺度的空间摊进去。<a href="https://developer.nvidia.com/blog/introducing-nvfp4-for-efficient-and-accurate-low-precision-inference/">NVIDIA 的 FP4 格式对照，表 1</a></p>
+<details><summary>自测 · 芯片带宽不变，把输入从 FP32 改成 BF16，一定快两倍吗？</summary><p>理想的两倍来自传输同样元素数、每元素字节减半，且带宽是唯一瓶颈。转换、缩放、启动、缓存命中或计算瓶颈都能改变结果。应同步计时并比较对应 shape 和 dtype。</p></details>
+<details><summary>自测 · 为什么不能把两个分块 softmax 的输出直接取平均？</summary><p>各块使用自己的分母，两个块累积的概率质量一般不等。要用共同最大值重标定后的 ℓ 为权重。上例若直接取平均得到 5.5，会低估第二块占据的质量。</p></details>
+<h2 id="s6">幻灯片逐段阅读</h2>
+<div class="scroll"><table><thead><tr><th>PDF 页码</th><th>阅读要点</th></tr></thead><tbody>
+<tr><td><a href="../materials/lectures/lecture_05.pdf#page=1">1–8</a></td><td><strong>从芯片扩展到并行吞吐。</strong>晶体管数继续增长不保证单线程同速加快。将操作铺开到更多并行单元是训练吞吐扩展的一条路径。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_05.pdf#page=9">9–15</a></td><td><strong>SM、线程块、内存和 TPU。</strong>分清执行单元、调度单位、内存可见范围。线程块之间共享全局地址空间，同一块内部能通过共享内存协调，TPU 的矩阵阵列使用另一套编程抽象。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_05.pdf#page=16">16–21</a></td><td><strong>张量核心与带宽约束。</strong>专用矩阵乘的峰值增长会把更多算子推到带宽受限区。先看精度与峰值种类，再用屋顶线解释实测。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_05.pdf#page=22">22–29</a></td><td><strong>分歧与低精度。</strong>warp 内分支和输入精度分别影响活跃通道与字节流量。FP8/FP4 的有效范围同时取决于元素格式及尺度的分组方式。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_05.pdf#page=30">30–36</a></td><td><strong>融合与重算。</strong>对每个中间张量画出读写边，划去能在片上消化的边。若只在反向使用一次且重算廉价，可以省下前向保存。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_05.pdf#page=37">37–44</a></td><td><strong>合并访问、分块、对齐。</strong>观察同一 warp 横跨多少内存段以及一块数据被复用了多少次。非整齐尺寸的尾块和不对齐地址会吃掉表面上的复用收益。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_05.pdf#page=45">45–49</a></td><td><strong>矩阵尺寸与调度台阶。</strong>分别按 tile 数和调度波数取整。稍大矩阵的有效工作量几乎相同，但新增一排和一列 tile 可能让同一次内核启动多出一轮线程块调度。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_05.pdf#page=50">50–55</a></td><td><strong>FlashAttention 的两种分块。</strong>矩阵乘分块解决数据能否留在片上的问题，在线 softmax 解决归一化统计量跨块合并的问题。验算一行再扩展到很多查询行。</td></tr>
+</tbody></table></div>
+</article><nav class="pager"><a href="04.html">← 注意力替代方案与混合专家</a><a href="06.html">GPU 内核、Triton 与编译 →</a></nav></main></body></html>

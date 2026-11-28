@@ -1,0 +1,1883 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>张量、计算量与显存 · 英文课堂演示 · CS336 中文讲义</title><link rel="stylesheet" href="../assets/reader.css"></head><body><main class="reader"><nav class="crumb"><a href="../index.html">全课程目录</a>　/　<a href="../chapters/02.html">中文讲义</a></nav><p class="eyebrow">课程原件　/　课堂执行轨迹</p><h1>张量、计算量与显存 · 英文课堂演示</h1><div class="links"><a href="../materials/lectures/lecture_02.py">Python 源文件</a> <a href="https://cs336.stanford.edu/lectures/?trace=lecture_02">官网交互演示</a> <a href="../materials/lectures/var/traces/lecture_02.json">原始轨迹 JSON</a></div><details class="toc"><summary>本页目录</summary><a href="#s1">fp32</a><a href="#s2">fp16</a><a href="#s3">bf16</a><a href="#s4">Mixed precision</a><a href="#s5">fp8</a><a href="#s6">fp4</a><a href="#s7">Intuitions</a><a href="#s8">Linear model</a><a href="#s9">Model FLOPs utilization (MFU)</a><a href="#s10">Zoom in on one layer</a><a href="#s11">Consider all layers</a><a href="#s12">Memory</a><a href="#s13">Compute (for one training step)</a><a href="#s14">Transformers</a></details><article><p>按官方执行记录排列讲解、图片和变量检查结果。完整控制流见 Python 源文件。</p><h3>main</h3><p>Announcements:</p><p>- Join the CS336 slack</p><p>- Sign up on Modal with your **Stanford** email</p><p>- Read the [AI policy guide](https://docs.google.com/document/d/1SZAlExB1qAc9izHt54gwunNpjKE6wXb8Y7yA_e-baK8/edit?tab=t.0)</p><p>- Read the [cluster guide](https://docs.google.com/document/d/1cHE0iKVyXLJ3XpIs2XuXTmZ-HMmPk2hIPeCvy-AydMg/edit?tab=t.otis27tacaef)</p><p>Marin 1e23 FLOPs run finished and [matched forecasts](https://x.com/WilliamBarrHeld/status/2039373983632814318)!</p><figure><img alt="image-75df5937a21eff96383d1c7c2ff05132-https_pbs_twimg_com_media_HE1P1HmaUAAjLXF" loading="lazy" src="../materials/lectures/var/files/image-75df5937a21eff96383d1c7c2ff05132-https_pbs_twimg_com_media_HE1P1HmaUAAjLXF_format_jpg_name_medium"/></figure><p>Last lecture: overview, tokenization</p><p>Today: resource accounting (systems)</p><p>Recall: what's the best model one can train given fixed resources (compute, memory)?</p><p>In other words: maximize (computational) **efficiency**.</p><p>Prerequisite: understand the resources (compute, memory) for a given computation.</p><h3>motivating_questions</h3><p>**Question**: How long would it take to train a 70B parameter model on 15T tokens on 1024 H100s?</p><pre>total_flops = 6 * 70e9 * 15e12  # @inspect total_flops
+{
+ "total_flops": {
+  "type": "float",
+  "contents": 6.3e+24,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>flops_per_day = h100_flop_per_sec * mfu * 1024 * 60 * 60 * 24  # @inspect flops_per_day
+{
+ "flops_per_day": {
+  "type": "float",
+  "contents": 4.37723136e+22,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>days = total_flops / flops_per_day  # @inspect days
+{
+ "days": {
+  "type": "float",
+  "contents": 143.92659381842682,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>**Question**: What's the largest model that can you can train on 8 H100s using AdamW?</p><pre>h100_bytes = 80e9  # @inspect h100_bytes
+{
+ "h100_bytes": {
+  "type": "float",
+  "contents": 80000000000.0,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>bytes_per_parameter = 2 + 2 + (4 + 4)  # parameters (2), gradients (2), optimizer state (4 + 4) @inspect bytes_per_parameter
+{
+ "bytes_per_parameter": {
+  "type": "int",
+  "contents": 12,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>num_parameters = (h100_bytes * 8) / bytes_per_parameter  # @inspect num_parameters
+{
+ "num_parameters": {
+  "type": "float",
+  "contents": 53333333333.333336,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Caveat: activations are not accounted for (depends on batch size and sequence length), so this is an upper bound.</p><p>This is a rough back-of-the-envelope calculation.</p><p>But it gives you the flavor of napkin math one can quickly do to get a sense of resources.</p><h3>main</h3><p>What knowledge to take away from this lecture:</p><p>- Mechanics: straightforward (PyTorch semantics)</p><p>- Mindset: resource accounting (remember to do it)</p><p>- Intuitions: get a sense of how resources are spent, no ML magic today</p><h3>tensors_basics</h3><p>Tensors are the basic building block for storing everything:</p><p>- data</p><p>- parameters</p><p>- gradients</p><p>- optimizer state</p><p>- activations</p><p>Example: parameters of the DeepSeek v3.2 model </p><p><a href="https://arxiv.org/abs/2512.02556">[DeepSeek-AI+ 2025]</a></p><p><a href="https://huggingface.co/deepseek-ai/DeepSeek-V3.2?show_file_info=model.safetensors.index.json">[DeepSeek v3.2 model on Hugging Face]</a></p><p>Each tensor has a rank, which is the number of dimensions.</p><pre>x = torch.zeros(4)        # rank 1 tensor (vector) @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   4
+  ]
+ }
+}</pre><pre>x = torch.zeros(4, 8)     # rank 2 tensor (matrix) @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   4,
+   8
+  ]
+ }
+}</pre><pre>x = torch.zeros(4, 8, 2)  # rank 3 tensor @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ]
+   ],
+   [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ]
+   ],
+   [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ]
+   ],
+   [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ]
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   4,
+   8,
+   2
+  ]
+ }
+}</pre><p>In Transformers, will see tensors of rank 4:</p><h3>main</h3><h3>tensors_memory</h3><p>Elements of tensors are generally floating point numbers.</p><h2 id="s1">fp32</h2><p><a href="https://en.wikipedia.org/wiki/Single-precision_floating-point_format">[Wikipedia]</a></p><figure><img alt="fp32.png" loading="lazy" src="../materials/lectures/images/fp32.png"/></figure><p>The fp32 data type (also known as float32 or single precision) is the default.</p><p>Traditionally, in scientific computing, fp32 is the baseline; you could use double precision (fp64) in some cases.</p><p>In deep learning, you can be a lot sloppier.</p><p>Let's examine memory usage of these tensors.</p><p>Memory is determined by the (i) number of values and (ii) data type of each value.</p><pre>x = torch.zeros(4, 8)  # @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   4,
+   8
+  ]
+ }
+}</pre><h3>get_memory_usage</h3><h3>tensors_memory</h3><p>One matrix in the feedforward layer of GPT-3:</p><h2 id="s2">fp16</h2><p><a href="https://en.wikipedia.org/wiki/Half-precision_floating-point_format">[Wikipedia]</a></p><figure><img alt="fp16.png" loading="lazy" src="../materials/lectures/images/fp16.png"/></figure><p>The fp16 data type (also known as float16 or half precision) cuts down the memory.</p><pre>x = torch.zeros(4, 8, dtype=torch.float16)  # @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  ],
+  "dtype": "torch.float16",
+  "shape": [
+   4,
+   8
+  ]
+ }
+}</pre><p>However, the dynamic range (especially for small numbers) isn't great.</p><pre>x = torch.tensor([1e-8], dtype=torch.float16)  # @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   0.0
+  ],
+  "dtype": "torch.float16",
+  "shape": [
+   1
+  ]
+ }
+}</pre><p>If this happens when you train, you can get instability.</p><h2 id="s3">bf16</h2><p><a href="https://en.wikipedia.org/wiki/Bfloat16_floating-point_format">[Wikipedia]</a></p><figure><img alt="bf16.png" loading="lazy" src="../materials/lectures/images/bf16.png"/></figure><p>Google Brain developed brain floating point (bf16) in 2018 to address this issue.</p><p>bf16 uses the same memory as fp16 but has the same dynamic range as fp32!</p><p>The only catch is that the resolution is worse, but this matters less for deep learning.</p><pre>x = torch.tensor([1e-8], dtype=torch.bfloat16)  # @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   1.0011717677116394e-08
+  ],
+  "dtype": "torch.bfloat16",
+  "shape": [
+   1
+  ]
+ }
+}</pre><h2 id="s4">Mixed precision</h2><p>Implications on training:</p><p>- Training with fp32 works, but requires lots of memory.</p><p>- Training with fp16 and even bf16 is risky, and you can get instability.</p><p>Solution: mixed precision training </p><p><a href="https://arxiv.org/pdf/1710.03740.pdf">[Micikevicius+ 2017]</a></p><p>- Use bf16 for parameters, activations, and gradients</p><p>- Use fp32 for optimizer states</p><p>Pytorch has an automatic mixed precision (AMP) library. </p><p><a href="https://pytorch.org/docs/stable/amp.html">[docs]</a></p><p>Tries to cast things into bf16 when safe (matmuls, not exp).</p><pre>x = torch.zeros(4, 8)  # @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   4,
+   8
+  ]
+ }
+}</pre><h2 id="s5">fp8</h2><p>In 2022, fp8 was standardized, motivated by machine learning workloads [primer](https://docs.nvidia.com/deeplearning/transformer-engine/user-guide/examples/fp8_primer.html).</p><figure><img alt="image-df6d7649a3bdb77cfdc38092d8387a99-https_docs_nvidia_com_deeplearning_transf" loading="lazy" src="../materials/lectures/var/files/image-df6d7649a3bdb77cfdc38092d8387a99-https_docs_nvidia_com_deeplearning_transformer-engine_user-guide__images_fp8_formats_png"/></figure><p>H100s support two variants of FP8: E4M3 (range [-448, 448]) and E5M2 ([-57344, 57344]).</p><p>Reference: </p><p><a href="https://arxiv.org/pdf/2209.05433.pdf">[Micikevicius+ 2022]</a></p><h2 id="s6">fp4</h2><p>In 2025, NVIDIA developed [nvfp4](https://developer.nvidia.com/blog/introducing-nvfp4-for-efficient-and-accurate-low-precision-inference/)</p><p>Only 4 bits per value!</p><p>Values: -6, -4, -3, -2, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2, 3, 4, 6</p><p>Use a separate scale factor per block, so actually get more dynamic range (but just can't vary freely from neighbors).</p><p>Nemotron 3 Super was trained in NVFP4 </p><p><a href="https://research.nvidia.com/labs/nemotron/files/NVIDIA-Nemotron-3-Super-Technical-Report.pdf">[Nemotron 3 Super: Open, Efficient Mixture-of-Experts Hybrid Mamba-Transformer Model for Agentic Reasoning]</a></p><p>Some of this is done in NVIDIA libraries outside of user control.</p><h3>main</h3><h3>tensors_on_gpus</h3><p>By default, tensors are stored in CPU memory.</p><p>However, what about GPUs?</p><figure><img alt="cpu-gpu.png" loading="lazy" src="../materials/lectures/images/cpu-gpu.png"/></figure><pre>device = cuda_if_available()  # @inspect device
+{
+ "device": {
+  "type": "torch.device",
+  "contents": "cuda:0",
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>In order to take advantage of the massive parallelism of GPUs, we need to move them to GPU memory.</p><p>Or create the tensor directly on the GPU:</p><h3>main</h3><h3>tensor_einops</h3><h3>einops_motivation</h3><p>Traditional PyTorch code:</p><pre>x = torch.ones(2, 2, 3)      # batch seq hidden  @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    [
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0
+    ]
+   ],
+   [
+    [
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   2,
+   2,
+   3
+  ]
+ }
+}</pre><pre>y = torch.ones(2, 2, 3)      # batch seq hidden  @inspect y
+{
+ "y": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    [
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0
+    ]
+   ],
+   [
+    [
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   2,
+   2,
+   3
+  ]
+ }
+}</pre><pre>z = x @ y.transpose(-2, -1)  # batch seq seq  @inspect z
+{
+ "z": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    [
+     3.0,
+     3.0
+    ],
+    [
+     3.0,
+     3.0
+    ]
+   ],
+   [
+    [
+     3.0,
+     3.0
+    ],
+    [
+     3.0,
+     3.0
+    ]
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   2,
+   2,
+   2
+  ]
+ }
+}</pre><p>Easy to mess up the dimensions (what is -2, -1?)...</p><h3>tensor_einops</h3><p>Einops is a library for manipulating tensors where dimensions are named.</p><p>It is inspired by Einstein summation notation (Einstein, 1916).</p><p><a href="https://einops.rocks/1-einops-basics/">[Einops tutorial]</a></p><h3>einops_einsum</h3><p>Einsum is generalized matrix multiplication with good bookkeeping.</p><pre>x = torch.ones(3, 4)  # seq1 hidden @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ],
+   [
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ],
+   [
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   3,
+   4
+  ]
+ }
+}</pre><pre>y = torch.ones(4, 3)  # hidden seq2 @inspect y
+{
+ "y": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    1.0,
+    1.0,
+    1.0
+   ],
+   [
+    1.0,
+    1.0,
+    1.0
+   ],
+   [
+    1.0,
+    1.0,
+    1.0
+   ],
+   [
+    1.0,
+    1.0,
+    1.0
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   4,
+   3
+  ]
+ }
+}</pre><pre>z = x @ y   # seq1 seq2 @inspect z
+{
+ "z": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    4.0,
+    4.0,
+    4.0
+   ],
+   [
+    4.0,
+    4.0,
+    4.0
+   ],
+   [
+    4.0,
+    4.0,
+    4.0
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   3,
+   3
+  ]
+ }
+}</pre><pre>z = einsum(x, y, "seq1 hidden, hidden seq2 -&gt; seq1 seq2")  # @inspect z
+{
+ "z": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    4.0,
+    4.0,
+    4.0
+   ],
+   [
+    4.0,
+    4.0,
+    4.0
+   ],
+   [
+    4.0,
+    4.0,
+    4.0
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   3,
+   3
+  ]
+ }
+}</pre><p>Let's try a more complex example...</p><pre>x = torch.ones(2, 3, 4)  # batch seq1 hidden @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ]
+   ],
+   [
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   2,
+   3,
+   4
+  ]
+ }
+}</pre><pre>y = torch.ones(2, 3, 4)  # batch seq2 hidden @inspect y
+{
+ "y": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ]
+   ],
+   [
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   2,
+   3,
+   4
+  ]
+ }
+}</pre><pre>z = x @ y.transpose(-2, -1)  # batch seq1 seq2  @inspect z
+{
+ "z": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    [
+     4.0,
+     4.0,
+     4.0
+    ],
+    [
+     4.0,
+     4.0,
+     4.0
+    ],
+    [
+     4.0,
+     4.0,
+     4.0
+    ]
+   ],
+   [
+    [
+     4.0,
+     4.0,
+     4.0
+    ],
+    [
+     4.0,
+     4.0,
+     4.0
+    ],
+    [
+     4.0,
+     4.0,
+     4.0
+    ]
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   2,
+   3,
+   3
+  ]
+ }
+}</pre><pre>z = einsum(x, y, "batch seq1 hidden, batch seq2 hidden -&gt; batch seq1 seq2")  # @inspect z
+{
+ "z": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    [
+     4.0,
+     4.0,
+     4.0
+    ],
+    [
+     4.0,
+     4.0,
+     4.0
+    ],
+    [
+     4.0,
+     4.0,
+     4.0
+    ]
+   ],
+   [
+    [
+     4.0,
+     4.0,
+     4.0
+    ],
+    [
+     4.0,
+     4.0,
+     4.0
+    ],
+    [
+     4.0,
+     4.0,
+     4.0
+    ]
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   2,
+   3,
+   3
+  ]
+ }
+}</pre><p>Dimensions that are not named in the output are summed over.</p><pre>z = einsum(x, y, "... seq1 hidden, ... seq2 hidden -&gt; ... seq1 seq2")  # @inspect z
+{
+ "z": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    [
+     4.0,
+     4.0,
+     4.0
+    ],
+    [
+     4.0,
+     4.0,
+     4.0
+    ],
+    [
+     4.0,
+     4.0,
+     4.0
+    ]
+   ],
+   [
+    [
+     4.0,
+     4.0,
+     4.0
+    ],
+    [
+     4.0,
+     4.0,
+     4.0
+    ],
+    [
+     4.0,
+     4.0,
+     4.0
+    ]
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   2,
+   3,
+   3
+  ]
+ }
+}</pre><h3>tensor_einops</h3><h3>einops_reduce</h3><p>You can reduce a single tensor via some operation (e.g., sum, mean, max, min).</p><pre>x = torch.ones(2, 3, 4)  # batch seq hidden @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ]
+   ],
+   [
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   2,
+   3,
+   4
+  ]
+ }
+}</pre><pre>y = x.sum(dim=-1)  # @inspect y
+{
+ "y": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    4.0,
+    4.0,
+    4.0
+   ],
+   [
+    4.0,
+    4.0,
+    4.0
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   2,
+   3
+  ]
+ }
+}</pre><pre>y = reduce(x, "... hidden -&gt; ...", "sum")  # @inspect y
+{
+ "y": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    4.0,
+    4.0,
+    4.0
+   ],
+   [
+    4.0,
+    4.0,
+    4.0
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   2,
+   3
+  ]
+ }
+}</pre><h3>tensor_einops</h3><h3>einops_rearrange</h3><p>Sometimes, a dimension represents two dimensions</p><p>...and you want to operate on one of them.</p><pre>x = torch.ones(3, 8)  # seq total_hidden @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ],
+   [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ],
+   [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   3,
+   8
+  ]
+ }
+}</pre><p>...where `total_hidden` is a flattened representation of `heads * hidden1`</p><pre>w = torch.ones(4, 4)  # hidden1 hidden2 @inspect w
+{
+ "w": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ],
+   [
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ],
+   [
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ],
+   [
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   4,
+   4
+  ]
+ }
+}</pre><pre>x = rearrange(x, "... (heads hidden1) -&gt; ... heads hidden1", heads=2)  # @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ]
+   ],
+   [
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ]
+   ],
+   [
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ]
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   3,
+   2,
+   4
+  ]
+ }
+}</pre><pre>x = einsum(x, w, "... hidden1, hidden1 hidden2 -&gt; ... hidden2")  # @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    [
+     4.0,
+     4.0,
+     4.0,
+     4.0
+    ],
+    [
+     4.0,
+     4.0,
+     4.0,
+     4.0
+    ]
+   ],
+   [
+    [
+     4.0,
+     4.0,
+     4.0,
+     4.0
+    ],
+    [
+     4.0,
+     4.0,
+     4.0,
+     4.0
+    ]
+   ],
+   [
+    [
+     4.0,
+     4.0,
+     4.0,
+     4.0
+    ],
+    [
+     4.0,
+     4.0,
+     4.0,
+     4.0
+    ]
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   3,
+   2,
+   4
+  ]
+ }
+}</pre><pre>x = rearrange(x, "... heads hidden2 -&gt; ... (heads hidden2)")  # @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    4.0,
+    4.0,
+    4.0,
+    4.0,
+    4.0,
+    4.0,
+    4.0,
+    4.0
+   ],
+   [
+    4.0,
+    4.0,
+    4.0,
+    4.0,
+    4.0,
+    4.0,
+    4.0,
+    4.0
+   ],
+   [
+    4.0,
+    4.0,
+    4.0,
+    4.0,
+    4.0,
+    4.0,
+    4.0,
+    4.0
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   3,
+   8
+  ]
+ }
+}</pre><h3>tensor_einops</h3><h3>main</h3><h3>tensor_operations_flops</h3><p>Having gone through all the operations, let us examine their computational cost.</p><p>A floating-point operation (FLOP) is a basic operation like addition (x + y) or multiplication (x y).</p><p>Two terribly confusing acronyms (pronounced the same!):</p><p>- FLOPs: floating-point operations (measure of computation done)</p><p>- FLOP/s: floating-point operations per second (also written as FLOPS), which is used to measure the speed of hardware.</p><h2 id="s7">Intuitions</h2><p>Training GPT-3 (2020) took 3.14e23 FLOPs. </p><p><a href="https://lambdalabs.com/blog/demystifying-gpt-3">[article]</a></p><p>Training GPT-4 (2023) is speculated to take 2e25 FLOPs. </p><p><a href="https://patmcguinness.substack.com/p/gpt-4-details-revealed">[article]</a></p><p>H100 has a peak performance of 1979 teraFLOP/s with sparsity, 50% without </p><p><a href="https://resources.nvidia.com/en-us-tensor-core/nvidia-tensor-core-gpu-datasheet">[spec]</a></p><p>8 H100s for 2 weeks:</p><pre>total_flops = 8 * 2 * (60 * 60 * 24 * 7) * h100_flop_per_sec  # @inspect total_flops
+{
+ "total_flops": {
+  "type": "float",
+  "contents": 9.5751936e+21,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h2 id="s8">Linear model</h2><p>How many FLOPs is this matmul?</p><p>We have one multiplication (x[i][j] * w[j][k]) and one addition per (i, j, k) triple.</p><pre>actual_num_flops = 2 * B * D * K  # @inspect actual_num_flops
+{
+ "actual_num_flops": {
+  "type": "int",
+  "contents": 8796093022208,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>We can also time this operation to see how long it takes.</p><h3>benchmark</h3><h3>run</h3><h3>benchmark</h3><h3>tensor_operations_flops</h3><pre>actual_time = benchmark(lambda: x @ w)  # @inspect actual_time
+{
+ "actual_time": {
+  "type": "float",
+  "contents": 0.16473602780000007,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>The actual FLOP/s of this operation:</p><pre>actual_flop_per_sec = actual_num_flops / actual_time  # @inspect actual_flop_per_sec
+{
+ "actual_flop_per_sec": {
+  "type": "float",
+  "contents": 53395077808280.12,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Each GPU has a specification sheet that provides the peak performance.</p><p>- Example: </p><p><a href="https://resources.nvidia.com/en-us-gpu-resources/h100-datasheet-24306">[H100 spec]</a></p><p>Note that the FLOP/s depends heavily on the data type!</p><h3>get_promised_flop_per_sec</h3><pre>properties = torch.cuda.get_device_properties(cuda_if_available())  # @inspect properties.name
+{
+ "properties.name": {
+  "type": "str",
+  "contents": "NVIDIA H100 80GB HBM3",
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>tensor_operations_flops</h3><pre>promised_flop_per_sec = get_promised_flop_per_sec(x.dtype)  # @inspect promised_flop_per_sec
+{
+ "promised_flop_per_sec": {
+  "type": "float",
+  "contents": 67500000000000.0,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h2 id="s9">Model FLOPs utilization (MFU)</h2><p>Definition: MFU = (actual FLOP/s) / (promised FLOP/s) [ignore communication/overhead]</p><pre>mfu = actual_flop_per_sec / promised_flop_per_sec if promised_flop_per_sec else None  # @inspect mfu
+{
+ "mfu": {
+  "type": "float",
+  "contents": 0.791038189752298,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Usually, MFU of ≥ 0.5 is quite good!</p><p>But why is MFU not closer to 1?</p><p>To answer this question, we need to look more closely at how computations are done on GPUs...</p><h3>main</h3><h3>arithmetic_intensity</h3><figure><img alt="compute-memory.png" loading="lazy" src="../materials/lectures/images/compute-memory.png"/></figure><p>How to compute a thing:</p><p>1. Send inputs from memory to accelerator</p><p>2. Perform computation</p><p>3. Send outputs from accelerator to memory</p><p>How long does this take?</p><p>Depends on two things:</p><p>1. Accelerator speed (FLOP/s)</p><p>2. Memory bandwidth (bytes/s)</p><h3>arithmetic_intensity_relu</h3><pre>communication_time = bytes / h100_bytes_per_sec  # @inspect communication_time
+{
+ "communication_time": {
+  "type": "float",
+  "contents": 1.2520310447761193e-06,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>computation_time = flops / h100_flop_per_sec  # @inspect computation_time
+{
+ "computation_time": {
+  "type": "float",
+  "contents": 1.0597028802425467e-09,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Assume we can overlap communication and computation perfectly.</p><pre>total_time = max(communication_time, computation_time)  # @inspect total_time
+{
+ "total_time": {
+  "type": "float",
+  "contents": 1.2520310447761193e-06,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>What is the bottleneck?</p><p>- Memory-bound: communication time &gt; computation time</p><p>- Compute-bound: computation time &gt; communication time</p><p>In this case, ReLU is memory-bound.</p><p>Alternative way to see this:</p><p>Accelerator intensity: how much work can the accelerator do per byte transferred?</p><pre>h100_accelerator_intensity = h100_flop_per_sec / h100_bytes_per_sec  # @inspect h100_accelerator_intensity
+{
+ "h100_accelerator_intensity": {
+  "type": "float",
+  "contents": 295.3731343283582,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Arithmetic intensity: how much actual work per byte for this workload?</p><pre>arithmetic_intensity = flops / bytes  # ~1/4 @inspect arithmetic_intensity
+{
+ "arithmetic_intensity": {
+  "type": "float",
+  "contents": 0.25,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>What is the bottleneck?</p><p>- Memory-bound: arithmetic intensity &lt; accelerator intensity</p><p>- Compute-bound: arithmetic intensity &gt; accelerator intensity</p><p>In general, we'll find ourselves memory bound.</p><p>Can we increase arithmetic intensity?</p><h3>arithmetic_intensity</h3><h3>arithmetic_intensity_gelu</h3><pre>arithmetic_intensity = flops / bytes  # @inspect arithmetic_intensity
+{
+ "arithmetic_intensity": {
+  "type": "float",
+  "contents": 5.0,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>h100_accelerator_intensity = h100_flop_per_sec / h100_bytes_per_sec  # @inspect h100_accelerator_intensity
+{
+ "h100_accelerator_intensity": {
+  "type": "float",
+  "contents": 295.3731343283582,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Note that GeLU does more work than ReLU per byte moved, so it has higher arithmetic intensity.</p><p>But still memory-bound!</p><p>In other words, ReLU is not faster than GeLU (when doing things in an isolated way).</p><h3>arithmetic_intensity</h3><h3>arithmetic_intensity_dot_product</h3><pre>arithmetic_intensity = flops / bytes  # ~1/2 @inspect arithmetic_intensity
+{
+ "arithmetic_intensity": {
+  "type": "float",
+  "contents": 0.49999952316306917,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>h100_accelerator_intensity = h100_flop_per_sec / h100_bytes_per_sec  # @inspect h100_accelerator_intensity
+{
+ "h100_accelerator_intensity": {
+  "type": "float",
+  "contents": 295.3731343283582,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Memory-bound!</p><h3>arithmetic_intensity</h3><h3>arithmetic_intensity_matrix_vector_product</h3><pre>arithmetic_intensity = flops / bytes  # ~1 @inspect arithmetic_intensity
+{
+ "arithmetic_intensity": {
+  "type": "float",
+  "contents": 0.9975633528265108,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>h100_accelerator_intensity = h100_flop_per_sec / h100_bytes_per_sec  # @inspect h100_accelerator_intensity
+{
+ "h100_accelerator_intensity": {
+  "type": "float",
+  "contents": 295.3731343283582,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Memory-bound!</p><h3>arithmetic_intensity</h3><h3>arithmetic_intensity_matmul</h3><pre>arithmetic_intensity = flops / bytes  # ~n/3 @inspect arithmetic_intensity
+{
+ "arithmetic_intensity": {
+  "type": "float",
+  "contents": 341.1666666666667,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>h100_accelerator_intensity = h100_flop_per_sec / h100_bytes_per_sec  # @inspect h100_accelerator_intensity
+{
+ "h100_accelerator_intensity": {
+  "type": "float",
+  "contents": 295.3731343283582,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Finally, compute-bound!</p><p>As long as we have large matrices, we're compute-bound (saturating the accelerator).</p><p>Training Transformers involves big matrix multiplications.</p><p>Matrix-vector product is what happens during inference, which is why inference is memory-bound.</p><p>Note: arithmetic/accelerator intensity also depends on the precision (bf16 versus fp32).</p><h3>arithmetic_intensity</h3><h3>roofline_plots</h3><p>We can visualize the relationship between arithmetic intensity and performance using roofline plots.</p><figure><img alt="image-42d32b9c87939fe9a4b0a268d6d02ea7-https_jax-ml_github_io_scaling-book_asset" loading="lazy" src="../materials/lectures/var/files/image-42d32b9c87939fe9a4b0a268d6d02ea7-https_jax-ml_github_io_scaling-book_assets_img_roofline-improved-1400_webp"/></figure><p>- Each slice on the x-axis is a particular computation (with some arithmetic intensity)</p><p>- Each piecewise linear function corresponds to a particular hardware</p><p>- Kink is the accelerator intensity (transition from memory-bound to compute-bound)</p><p>We can now relate this back to MFU:</p><p>MFU = min(1, arithmetic-intensity / accelerator-intensity)</p><p><a href="https://jax-ml.github.io/scaling-book/roofline/">[reference]</a></p><h3>arithmetic_intensity</h3><h3>main</h3><h3>deep_network</h3><figure><img alt="deep-network.png" loading="lazy" src="../materials/lectures/images/deep-network.png"/></figure><p>Consider a deep network with L layers and D-dimensional inputs, activations, and outputs.</p><h3>__init__</h3><h3>deep_network</h3><pre>num_parameters = get_num_parameters(model)  # @inspect num_parameters @stepover
+{
+ "num_parameters": {
+  "type": "int",
+  "contents": 192,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>x = torch.randn(B, D, device=cuda_if_available())  # @inspect x
+{
+ "x": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    -0.72291499376297,
+    -0.6120545268058777,
+    1.6612735986709595,
+    -1.062111258506775,
+    -1.616408348083496,
+    -0.562229573726654,
+    0.9921274781227112,
+    1.3648921251296997
+   ],
+   [
+    -0.4067245125770569,
+    0.33605775237083435,
+    -1.1981796026229858,
+    0.4662819504737854,
+    -0.8871488571166992,
+    0.4371821880340576,
+    0.5280646681785583,
+    2.169325351715088
+   ],
+   [
+    0.10878380388021469,
+    -0.42200401425361633,
+    0.23314610123634338,
+    0.27144762873649597,
+    0.17549186944961548,
+    0.20626647770404816,
+    -0.552985429763794,
+    0.9418168663978577
+   ],
+   [
+    1.854123592376709,
+    -1.4687186479568481,
+    -0.5016686320304871,
+    -0.6536047458648682,
+    0.06595765799283981,
+    0.2897912561893463,
+    1.368851661682129,
+    1.2301273345947266
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   4,
+   8
+  ]
+ }
+}</pre><h3>forward</h3><h3>deep_network</h3><pre>y = model(x)  # @inspect y
+{
+ "y": {
+  "type": "torch.Tensor",
+  "contents": [
+   [
+    0.0235306266695261,
+    0.0,
+    0.23113322257995605,
+    0.0,
+    0.0,
+    0.29269376397132874,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.3809593915939331,
+    0.0,
+    0.0,
+    0.21591168642044067,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.14147023856639862,
+    0.0,
+    0.0,
+    0.17523622512817383,
+    0.0,
+    0.012988884933292866
+   ],
+   [
+    0.0,
+    0.0,
+    0.017859330400824547,
+    0.0,
+    0.0,
+    0.2608188986778259,
+    0.0,
+    0.0
+   ]
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   4,
+   8
+  ]
+ }
+}</pre><h3>main</h3><h3>gradients_basics</h3><p>So far, we've constructed tensors and passed them through operations (forward).</p><p>Now, we're going to compute the gradient (backward).</p><p>As a simple example, let's consider the simple linear model:</p><p>y = 0.5 (x * w - 5)^2</p><p>Forward pass: compute loss</p><p>Backward pass: compute gradients</p><pre>assert torch.equal(w.grad, torch.tensor([1, 2, 3]))  # @inspect w.grad
+{
+ "w.grad": {
+  "type": "torch.Tensor",
+  "contents": [
+   1.0,
+   2.0,
+   3.0
+  ],
+  "dtype": "torch.float32",
+  "shape": [
+   3
+  ]
+ }
+}</pre><h3>main</h3><h3>gradients_flops</h3><p>Let us count the FLOPs for computing gradients.</p><figure><img alt="deep-network.png" loading="lazy" src="../materials/lectures/images/deep-network.png"/></figure><p>Define a simplified model (2-layer linear network):</p><h2 id="s10">Zoom in on one layer</h2><p>Let's focus on the second layer (h2 = h1 @ w2)</p><p>**Forward pass**: Recall the number of forward FLOPs: </p><pre>num_forward_flops = 2 * B * D * D   # @inspect num_forward_flops
+{
+ "num_forward_flops": {
+  "type": "int",
+  "contents": 134217728,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>**Backward pass**: How many FLOPs is running the backward pass?</p><p>We need to compute:</p><p>- h1.grad = d loss / d h1</p><p>- w2.grad = d loss / d w2</p><pre>num_backward_flops = (2 * B * D * D) + (2 * B * D * D)  # @inspect num_backward_flops
+{
+ "num_backward_flops": {
+  "type": "int",
+  "contents": 268435456,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Note that the backward pass is 2x more expensive than the forward pass.</p><h2 id="s11">Consider all layers</h2><p>This was just for w2, need to apply it to all parameters in the network.</p><p>Putting it together:</p><p>- Forward pass: 2 (# data points) (# parameters) FLOPs</p><p>- Backward pass: 4 (# data points) (# parameters) FLOPs</p><p>- Total: 6 (# data points) (# parameters) FLOPs</p><p>This is for multilayer perceptrons (MLPs)</p><p>...but it turns out to be a good approximation for Transformers for short context lengths as well.</p><h3>main</h3><h3>optimizer</h3><p>Recall our deep network.</p><p>Let's define the AdaGrad optimizer</p><p>- momentum = SGD + exponential averaging of grad</p><p>- AdaGrad = SGD + averaging by grad^2</p><p>- RMSProp = AdaGrad but with exponential averaging of grad^2</p><p>- Adam = RMSProp + momentum</p><p>AdaGrad </p><p><a href="https://www.jmlr.org/papers/volume12/duchi11a/duchi11a.pdf">[Duchi+ 2011]</a></p><pre>state = model.state_dict()  # @inspect state
+{
+ "state": {
+  "type": "collections.OrderedDict",
+  "contents": {
+   "layers.0.weight": {
+    "type": "torch.Tensor",
+    "contents": [
+     [
+      0.12565205991268158,
+      -0.4037643373012543,
+      -0.5802772045135498,
+      -0.09542008489370346
+     ],
+     [
+      -0.566138744354248,
+      0.5806535482406616,
+      -0.44740989804267883,
+      0.09120729565620422
+     ],
+     [
+      -1.4790738821029663,
+      -0.04514556750655174,
+      -0.3360743224620819,
+      -0.5281411409378052
+     ],
+     [
+      -0.9840545654296875,
+      -0.32218900322914124,
+      -0.42407146096229553,
+      -0.24516351521015167
+     ]
+    ],
+    "dtype": "torch.float32",
+    "shape": [
+     4,
+     4
+    ]
+   },
+   "layers.1.weight": {
+    "type": "torch.Tensor",
+    "contents": [
+     [
+      0.46539613604545593,
+      0.6678878664970398,
+      -0.27391934394836426,
+      0.39892899990081787
+     ],
+     [
+      0.631434440612793,
+      -0.0681697204709053,
+      -1.1128594875335693,
+      -0.07139184325933456
+     ],
+     [
+      -0.11660940200090408,
+      -0.5985015034675598,
+      0.3100452721118927,
+      0.3057173490524292
+     ],
+     [
+      0.7570882439613342,
+      -1.1655778884887695,
+      0.18017065525054932,
+      0.6537290811538696
+     ]
+    ],
+    "dtype": "torch.float32",
+    "shape": [
+     4,
+     4
+    ]
+   },
+   "layers.2.weight": {
+    "type": "torch.Tensor",
+    "contents": [
+     [
+      -1.085352897644043,
+      -0.4440416693687439,
+      -0.15685807168483734,
+      -0.03024565801024437
+     ],
+     [
+      -0.5796391367912292,
+      -0.1088181585073471,
+      1.346548080444336,
+      -0.027938872575759888
+     ],
+     [
+      -0.3900461494922638,
+      0.3673260807991028,
+      0.5264703035354614,
+      -0.1486826241016388
+     ],
+     [
+      -0.9801381230354309,
+      -0.0005752771976403892,
+      -0.6993281841278076,
+      -0.6743273138999939
+     ]
+    ],
+    "dtype": "torch.float32",
+    "shape": [
+     4,
+     4
+    ]
+   }
+  },
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>step</h3><h3>optimizer</h3><h3>&lt;dictcomp&gt;</h3><h3>optimizer</h3><pre>optimizer_state = {i: dict(p_state) for i, (p, p_state) in enumerate(optimizer.state.items())}  # @inspect optimizer_state
+{
+ "optimizer_state": {
+  "type": "dict",
+  "contents": {
+   "0": {
+    "type": "dict",
+    "contents": {
+     "g2": {
+      "type": "torch.Tensor",
+      "contents": [
+       [
+        0.5346072316169739,
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.04465468227863312,
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.050645485520362854,
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.07512986660003662,
+        0.0,
+        0.0,
+        0.0
+       ]
+      ],
+      "dtype": "torch.float32",
+      "shape": [
+       4,
+       4
+      ]
+     }
+    },
+    "dtype": null,
+    "shape": null
+   },
+   "1": {
+    "type": "dict",
+    "contents": {
+     "g2": {
+      "type": "torch.Tensor",
+      "contents": [
+       [
+        0.0018079879228025675,
+        0.13323718309402466,
+        0.0,
+        0.03593716025352478
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+       ]
+      ],
+      "dtype": "torch.float32",
+      "shape": [
+       4,
+       4
+      ]
+     }
+    },
+    "dtype": null,
+    "shape": null
+   },
+   "2": {
+    "type": "dict",
+    "contents": {
+     "g2": {
+      "type": "torch.Tensor",
+      "contents": [
+       [
+        0.0,
+        0.0,
+        0.015915758907794952,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        0.032778482884168625,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        0.011694265529513359,
+        0.0
+       ]
+      ],
+      "dtype": "torch.float32",
+      "shape": [
+       4,
+       4
+      ]
+     }
+    },
+    "dtype": null,
+    "shape": null
+   }
+  },
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h2 id="s12">Memory</h2><pre>parameter_memory = 2 * num_parameters  # (2 bytes for bf16) @inspect parameter_memory
+{
+ "parameter_memory": {
+  "type": "int",
+  "contents": 96,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>gradient_memory = 2 * num_parameters  # (2 bytes for bf16) @inspect gradient_memory
+{
+ "gradient_memory": {
+  "type": "int",
+  "contents": 96,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>optimizer_state_memory = 4 * num_parameters  # (4 bytes for fp32) @inspect optimizer_state_memory
+{
+ "optimizer_state_memory": {
+  "type": "int",
+  "contents": 192,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>activation_memory = 2 * (B * D * L)  # (2 bytes for bf16) @inspect activation_memory
+{
+ "activation_memory": {
+  "type": "int",
+  "contents": 48,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>It is customary to use fp32 for stability (accumulating averages over powers over many steps).</p><p>Optimizer state memory:</p><p>- AdaGrad: 4 bytes/parameter for storing second moments</p><p>- Adam: 8 bytes/parameter for storing first and second moments</p><pre>total_memory = parameter_memory + activation_memory + gradient_memory + optimizer_state_memory  # @inspect total_memory
+{
+ "total_memory": {
+  "type": "int",
+  "contents": 432,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h2 id="s13">Compute (for one training step)</h2><pre>flops = 6 * B * num_parameters  # @inspect flops
+{
+ "flops": {
+  "type": "int",
+  "contents": 576,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h2 id="s14">Transformers</h2><p>The accounting for a Transformer is more complicated, but the same idea.</p><p>Assignment 1 will ask you to do that.</p><p>Blog post describing memory usage for Transformer training </p><p><a href="https://erees.dev/transformer-memory/">[article]</a></p><p>Blog post describing FLOPs for a Transformer: </p><p><a href="https://www.adamcasson.com/posts/transformer-flops">[article]</a></p><h3>main</h3><h3>train_loop</h3><h3>get_batch</h3><h3>train_loop</h3><h3>step</h3><h3>train_loop</h3><h3>get_batch</h3><h3>train_loop</h3><h3>forward</h3><h3>train_loop</h3><h3>step</h3><h3>train_loop</h3><h3>get_batch</h3><h3>train_loop</h3><h3>step</h3><h3>train_loop</h3><h3>get_batch</h3><h3>train_loop</h3><h3>forward</h3><h3>train_loop</h3><h3>step</h3><h3>train_loop</h3><h3>get_batch</h3><h3>train_loop</h3><h3>step</h3><h3>train_loop</h3><h3>get_batch</h3><h3>train_loop</h3><h3>forward</h3><h3>train_loop</h3><h3>step</h3><h3>train_loop</h3><h3>get_batch</h3><h3>train_loop</h3><h3>step</h3><h3>train_loop</h3><h3>get_batch</h3><h3>train_loop</h3><h3>forward</h3><h3>train_loop</h3><h3>step</h3><h3>train_loop</h3><h3>get_batch</h3><h3>train_loop</h3><h3>step</h3><h3>train_loop</h3><h3>get_batch</h3><h3>train_loop</h3><h3>forward</h3><h3>train_loop</h3><h3>step</h3><h3>train_loop</h3><h3>main</h3><h3>gradient_accumulation</h3><p>Large batch sizes: improve training stability</p><p>However, activation memory scales with batch size, so might run out.</p><pre>activation_memory = 2 * B * D * L  # (2 bytes for bf16) @inspect activation_memory
+{
+ "activation_memory": {
+  "type": "int",
+  "contents": 2097152,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Gradient accumulation:</p><p>- Compute gradient on micro batches</p><p>- Accumulate the gradients (don't zero it out)</p><p>- Every batch_size / micro_batch_size steps, update the parameters and zero out the gradients</p><pre>activation_memory = 2 * micro_batch_size * D * L  # (2 bytes for bf16) @inspect activation_memory
+{
+ "activation_memory": {
+  "type": "int",
+  "contents": 8388608,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>main</h3><h3>activation_checkpointing</h3><p>For training, we need to store the activations of all layers</p><p>For inference, we don't compute gradients, so we only need to store the current layer's activations.</p><figure><img alt="deep-network.png" loading="lazy" src="../materials/lectures/images/deep-network.png"/></figure><p>The memory usage is</p><pre>activation_memory = 2 * B * D * L  # @inspect activation_memory
+{
+ "activation_memory": {
+  "type": "int",
+  "contents": 2097152,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>memory = get_max_memory_usage(lambda: model(x).sum().backward())  # @inspect memory @stepover
+{
+ "memory": {
+  "type": "int",
+  "contents": 202114048,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Can we reduce this?</p><p>Activation checkpointing = gradient checkpointing = rematerialization</p><p>Key idea:</p><p>- Forward pass: keep only activations at subset of layers</p><p>- Backward pass: recompute the missing activations from the last checkpoint</p><p>Philosophy: tradeoff memory for compute</p><pre>checkpointed_memory = get_max_memory_usage(lambda: model(x).sum().backward())  # @inspect checkpointed_memory @stepover
+{
+ "checkpointed_memory": {
+  "type": "int",
+  "contents": 202900480,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Can we reduce this even more, especially for deep networks (large L)?</p><p>How frequently to checkpoint?</p><p>- If store each layer's activations, then activation memory is O(L) and no recomputation.</p><p>- If store no activations, then activation memory is O(1) and compute is O(L^2) (recompute from the start for each layer).</p><p>- If store every sqrt(L) layers, then activation memory is O(sqrt(L)) and O(L) recomputation.</p><h3>main</h3><p>Summary:</p><p>- Everything is operations on tensors (parameters, gradients, activations, optimizer states, data)</p><p>- einops: better way to think about tensor operations</p><p>- 6 (# data points) (# parameters) FLOPs per training step</p><p>- Arithmetic intensity / roofline analysis: compute-bound or memory-bound?</p><p>- Matrix multiplications are compute-bound, elementwise operations are memory-bound</p><p>- Gradient accumulation, activation checkpointing: reduce memory to use bigger batch sizes</p></article></main></body></html>

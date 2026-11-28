@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/><title>语言模型推理 · CS336 中文讲义</title><link href="../assets/reader.css" rel="stylesheet"/></head><body><main class="reader"><nav class="crumb"><a href="../index.html">全课程目录</a></nav><p class="eyebrow">第 10 讲　/　4 月 29 日　/　Percy Liang</p><h1>语言模型推理</h1><div class="links"><a href="../originals/lecture_10.html">课堂演示 · 离线图文</a> <a href="../materials/lectures/lecture_10.py">讲义源码</a> <a href="../transcripts/10.html">带时间戳逐字稿</a> <a href="https://www.youtube.com/watch?v=EfM546A79aM">官方回放</a></div><details class="toc"><summary>本页目录</summary><a href="#s1">首个 token 与下一个 token 为何耗时不同</a><a href="#s2">先估权重流量，再算 KV 缓存</a><a href="#s3">权重、缓存和输出分布能否改动</a><a href="#s4">投机采样怎样维持目标分布</a><a href="#s5">在线请求如何分批</a><a href="#s6">对照源码的阅读顺序</a></details><article><h2 id="s1">首个 token 与下一个 token 为何耗时不同</h2>
+<p>解码器收到一段提示，先按因果掩码并行计算已知位置（prefill），用最后一个位置的输出分布选首个 token。此后每一步都要先得知上一步采样结果，才能计算新的查询和下一个输出分布（decode）。计算各位置时，把每层的键 K 和值 V 留在显存中。未来位置仍需要跟历史 K/V 做注意力，但旧位置的投影与前馈层无需重复计算。</p>
+<p>服务端分别记录首 token 时间 TTFT、后续相邻 token 的时间间隔和每秒总输出 token 数。端到端 TTFT 还包括排队、调度和传输。两个服务吞吐相同，一个可能让少数请求等得很久，测试时应给定到达率、输入和输出长度分布，并报告中位数及高分位延迟。</p>
+<h2 id="s2">先估权重流量，再算 KV 缓存</h2>
+<p>令 X 为 [B,d]、W 为 [d,f]，BF16 每个元素 2 字节。一次乘法近似需 2Bdf FLOPs。若两输入各从高带宽显存读取一次，结果写回一次，算术强度约为 2Bdf/[2(Bd+df+Bf)] FLOPs/byte。解码时 B 小、d 与 f 大，分母主要是权重，强度约 B；预填充时可把已知位置合并成 B×T 行，权重得到更多复用。理想时间下界是计算工作量除峰值算力与搬运字节除带宽两者的较大值。实际还会受内核、设备利用率、并行通信与缓存命中影响。</p>
+<p>设活动请求数为 B，每个历史长度为 S，模型有 L 层、H<sub>kv</sub> 个 KV 头，每头维度 d<sub>h</sub>，元素占 s 字节。则 KV 缓存容量近似为 <strong>2BLSH<sub>kv</sub>d<sub>h</sub>s</strong>。前导 2 对应 K 和 V。长度不同时，把 B×S 改为各序列长度之和。例：32 层、8 个 KV 头、每头 128 维、BF16，每个序列的每个位置需 2×32×8×128×2=131,072 字节，即 128 KiB。单序列 8192 个位置需 1 GiB；16 个等长请求需 16 GiB，模型权重和暂存另计。</p>
+<p>对于普通全头注意力，解码一个 token 的 QK 和 AV 计算量约 4SH<sub>q</sub>d<sub>h</sub>，历史 KV 的主要读取量约 2SH<sub>kv</sub>d<sub>h</sub>s。取 s=2，若每个 KV 元素从 HBM 只读一次且历史足够长，强度近似 H<sub>q</sub>/H<sub>kv</sub>。所以在 H<sub>q</sub>=H<sub>kv</sub> 时接近 1；用分组查询且内核确实复用共享 KV，可提高这个比值。课件 <code>arithmetic_intensity_of_inference</code> 的“解码注意力小于 1”来自具体的普通多头读写模型。<a href="https://arxiv.org/abs/2305.13245">GQA 原论文，图 2 及实现</a></p>
+<h2 id="s3">权重、缓存和输出分布能否改动</h2>
+<div class="scroll"><table><thead><tr><th>方法</th><th>节约什么</th><th>怎样验证代价</th></tr></thead><tbody>
+<tr><td>GQA / MQA</td><td>多组查询共享较少 KV 头。32 个查询头、8 个 KV 头时，相对 32 个 KV 头缓存减至 1/4</td><td>预训练或转换并继续训练后，按任务检查精度和端到端延迟</td></tr>
+<tr><td>MLA / 跨层共享</td><td>MLA 存潜向量和所需的位置分量，跨层共享让部分层重用 KV</td><td>缓存还原计算、位置编码设计与质量一起评估</td></tr>
+<tr><td>滑动窗口</td><td>只访问最近 w 个位置，纯局部层缓存可限制在窗口内</td><td>混入全局层后其缓存仍随长度增长，需测远距离检索能力</td></tr>
+<tr><td>低位宽量化</td><td>权重或缓存用更少字节表示。分组缩放常数与对齐也占容量</td><td>校准数据、异常通道、解量化和硬件内核会影响效果</td></tr>
+<tr><td>结构化剪枝与蒸馏</td><td>删头、通道或整层，使实际矩阵变小，再向教师学习恢复质量</td><td>实测吞吐；只让部分权重为零时，密集内核通常仍做原计算</td></tr>
+</tbody></table></div>
+<p>训练后量化可以用校准集选缩放因子，使已有模型的量化误差可接受；量化感知训练在训练前向引入舍入等效应，使参数适应低精度。权重只量化适合减少读取模型的字节数，长上下文时 KV 流量也可能必须处理。若量化让质量低于任务门槛，需重新选择分组粒度、位宽或训练方法。<a href="https://arxiv.org/abs/2210.17323">GPTQ</a> · <a href="https://arxiv.org/abs/2405.04434">DeepSeek-V2 的潜注意力</a></p>
+<h3>核查两处量化细节</h3>
+<p id="check-12"><code>quantization()</code> 将 H100 上的 E4M3 范围写为 ±240。课件自己链接的 FP8-LM 附录 A.1 表 9 把这一编码的最大有限值列为 <strong>448</strong>。要区分 E4M3 的具体编码变体及缩放因子，不能仅凭“8 位”判断可表示范围。<a href="https://arxiv.org/pdf/2310.18313">FP8-LM 附录 A.1</a> · <a href="https://arxiv.org/abs/2209.05433">FP8 格式原始设计</a></p>
+<p>同一个函数用保留少量高精度权重说明 AWQ。原论文用混合精度消融发现少数显著通道的影响，最终实现以激活统计量选缩放，令 XW=(XD⁻¹)(DW)，D 为正对角矩阵。未量化时两种形式等价，量化 DW 后可降低显著通道的误差。这样能使用统一低位宽的权重内核。<a href="https://arxiv.org/abs/2306.00978">AWQ 原论文</a> · <a href="../originals/lecture_10-code.html#L449">对应课件函数</a></p>
+<h2 id="s4">投机采样怎样维持目标分布</h2>
+<p>便宜的草稿模型 q 连续提议 k 个 token，目标模型 p 在一次前向里并行评估这些位置各自的条件分布。对第一个草稿 x，以 min(1,p(x)/q(x)) 接受；若拒绝，按归一化的 max(p−q,0) 另抽一个并丢弃其后草稿。若接受就继续验证后续位置；全接受时还可从目标模型最后给出的分布多抽一个。每一步接受产生的概率质量是 min(p,q)，剩余部分正好由残差补齐，故按条件概率链式展开后保持目标分布。</p>
+<p>例：词表只有甲、乙，q=(0.8,0.2)，p=(0.5,0.5)。草稿甲以 0.625 接受，对最终甲贡献 0.5。草稿乙总被接受，贡献 0.2。余下 0.3 的拒绝事件都补采乙，最终分布恰为 (0.5,0.5)。此保证针对使用一致采样规则的数学算法；速度还取决于草稿成本、接受率和验证并行度。<a href="https://arxiv.org/abs/2211.17192">Leviathan 等的投机解码算法</a></p>
+<h2 id="s5">在线请求如何分批</h2>
+<p>静态批次要等最长回答结束后才能整体换班。连续批处理改在每个解码步边界加入和移除请求。对逐 token 的线性层可拼接有效行，对注意力保留每个请求的边界。长提示的 prefill 若独占设备，会推迟旧请求的下一个 token；按块安排 prefill 可在首 token 时间和解码平滑度之间取舍。</p>
+<p>PagedAttention 把每个序列的逻辑 KV 块映射到可不连续的物理显存块，按需增长；多个采样分支可共享已填满的前缀块，在有共享引用时以写时复制作更新。若块长 16，长度 33 的独占序列需 3 块，末块还剩 15 个槽。这一方法改善碎片和共享，也让能并发的请求数提高，单个 token 的逻辑 K/V 数量仍由模型决定。<a href="https://arxiv.org/abs/2309.06180">PagedAttention 论文</a></p>
+<p>课堂代码 <code>compute_transformer_performance_stats</code> 可用来改变 batch 和上下文做理论估算。录像约 25 分钟开始从 KV 缓存推算流量，约 75 分钟讨论拒绝时的残差分布。<a href="https://cs336.stanford.edu/lectures/?trace=lecture_10">课堂代码轨迹</a> · <a href="https://www.youtube.com/watch?v=EfM546A79aM&amp;t=4500s">录像 1:15:00</a></p>
+<details><summary>自测：保持查询头数与上下文不变，KV 头数从 8 减到 2，16 GiB 的缓存与整台机器的吞吐分别怎样变？</summary><p>在相同精度与实现的容量模型中，缓存降至 4 GiB。吞吐提升倍数还需测量，权重读取、输出投影、已有的批量、排队和共享 KV 的内核效率都会影响结果。</p></details>
+<h2 id="s6">对照源码的阅读顺序</h2>
+<ul><li><strong><code>landscape</code> 至 <code>arithmetic_intensity_of_inference</code>。</strong> 写出 B、S、T 等符号的定义，把 T=S 和 T=1 代入同一表达式，比较两阶段需要移动的字节。</li><li><strong><code>compute_transformer_performance_stats</code> 至 <code>reduce_kv_cache_size</code>。</strong> 计算固定模型和硬件的理想上界，再改变 batch 与 KV 头数，观察是权重、KV 读取还是显存容量先限制服务。</li><li><strong><code>quantization</code> 至 <code>speculative_sampling</code>。</strong> 前两种方法修改模型；投机采样通过校正草稿保持目标分布。从单 token 的接受与拒绝概率推出序列结果。</li><li><strong><code>continuous_batching</code> 与 <code>paged_attention</code>。</strong> 给三条长度各异的请求画出结束时刻，分配各自的物理块，比较预留最大长度与按需增长的浪费。<a href="../originals/lecture_10-code.html">第 10 讲完整源码</a></li></ul>
+</article><nav class="pager"><a href="09.html">← 规模定律与计算最优训练</a><a href="11.html">规模定律的应用与局限 →</a></nav></main></body></html>

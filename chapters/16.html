@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/><title>可验证奖励与推理强化学习 · CS336 中文讲义</title><link href="../assets/reader.css" rel="stylesheet"/></head><body><main class="reader"><nav class="crumb"><a href="../index.html">全课程目录</a></nav><p class="eyebrow">第 16 讲　/　5 月 20 日　/　Tatsunori Hashimoto</p><h1>可验证奖励与推理强化学习</h1><div class="links"><a href="../materials/lectures/lecture_16.pdf">幻灯片 PDF</a> <a href="../transcripts/16.html">带时间戳逐字稿</a> <a href="https://www.youtube.com/watch?v=dIFAi87Ws4E">官方回放</a></div><details class="toc"><summary>本页目录</summary><a href="#s1">从一个判分器开始</a><a href="#s2">策略梯度和基线</a><a href="#s3">手算 GRPO 的一次组内比较</a><a href="#s4">三条训练路线中的数据和反馈</a><a href="#s5">把采样成本也记入实验</a><a href="#s6">对照幻灯片阅读</a></details><article><p>如果一道题的答案可以由确定性程序验证，训练者就能让模型自己尝试多种解法，再用结果指导更新。一次尝试可视为一条轨迹：状态是题目与已经生成的前缀，动作是下一个 token，轨迹在结束符或长度上限处终止。数学答案、程序测试等能提供明确但通常稀疏的反馈，这种训练称为可验证奖励强化学习（RLVR）。</p>
+<h2 id="s1">从一个判分器开始</h2>
+<p>考虑要求给出最简分数的算术题。判分器要先界定目标：若只问数值，1/2 和 2/4 应同分；若同时要求最简形式，等值和格式最好分开计。解析错误、超长截断、超时和真正答错都可能产生零分，训练日志应分别计数。只查最后的答案，会奖励“过程错误、结果碰巧正确”的轨迹。过程监督可提供中间反馈，但标注或验证每一步的成本更高。若把参考答案放进提示、把已公开测试复用于评估，奖励再准确也无法可靠测量泛化。</p>
+<h2 id="s2">策略梯度和基线</h2>
+<p>对于根据当前策略抽取的完整回答 y，且奖励 R(y) 不直接依赖参数 θ，有 ∇E[R] = E[R · ∇log π<sub>θ</sub>(y|x)]。这是将 ∇π 写成 π∇logπ 后得到的。log π(y|x) 又等于各 token 条件 log 概率之和，因此同一个终局奖励可以推动前面每一步，但信号方差可能很高。减去一个只依赖题目 x 的基线 b(x) 不改变期望梯度，因为给定 x，E[∇logπ(y|x)] 为零。根据前缀估计未来收益的价值网络把这种思想用于每个生成步骤。</p>
+<p>PPO 先用一个旧策略采样，再以剪裁后的概率比更新；语言模型实现中还可加入参考策略 KL、价值损失、优势估计等。课件第 10–16 页以 AlpacaFarm 为例说明实现差异。终局分数在 EOS 上给出，每个中间 token 仍可有偏离参考策略的代价。查看代码时要分清三条分布：本批次采样的旧策略、正在学习的新策略、作为长期约束的参考策略。旧策略和参考策略即使初始权重相同，训练中的含义也不同。<a href="https://github.com/tatsu-lab/alpaca_farm/blob/30717ddae735365de756ee2085191b491a71788d/src/alpaca_farm/rl/ppo_trainer.py">课件采用的 PPO 实现版本</a></p>
+<h2 id="s3">手算 GRPO 的一次组内比较</h2>
+<p>GRPO（Group Relative Policy Optimization）为同一题独立采样 G 个回答，用组内奖励对比替代单独训练的价值网络。取结果监督的常见形式，A<sub>i</sub>=(R<sub>i</sub>−组均值)/(组标准差+ε)，组内第 i 条回答的各动作都可使用 A<sub>i</sub>。模型于是知道这一条比同题的其他尝试更好或更差。每步训练仍需生成回答、算奖励并在对应前缀上求 log 概率。<a href="https://arxiv.org/abs/2402.03300">DeepSeekMath §4，GRPO</a></p>
+<div class="scroll"><table><thead><tr><th>同一道题的四条回答</th><th>奖励 R</th><th>R−均值</th><th>标准化优势（约）</th></tr></thead><tbody><tr><td>第一条，验证通过</td><td>1</td><td>0.75</td><td>+1.732</td></tr><tr><td>其余各条，验证失败</td><td>0</td><td>−0.25</td><td>−0.577</td></tr></tbody></table></div>
+<p>此处采用除以 G 的总体方差，标准差为 √(3/16)。若实现默认使用样本标准差，数值会不同。对独立二值奖励，组内全同的概率为 p<sup>G</sup>+(1−p)<sup>G</sup>，p 是当前策略在这道题的正确率。p=0.01、G=4 时，约 96.1% 的组没有区分信号。仅加 ε 可避免除零；全同组的任务优势仍为零。可改变题目难度、采样数和探索策略，并记录全同组比例。若目标另含 KL，即便任务优势为零也可能发生更新。</p>
+<h3>为什么归一化会改变优化方向</h3>
+<p>第 22–24 页讨论了两个权重效应。第一，除以各题组标准差会改变题目之间的相对贡献，稀有成功/失败在组内的优势幅度可能很大。第二，若每条轨迹的 token 梯度总和又除以该条输出长度，同样大小的序列奖励分摊到长短回答上时，每个动作得到的系数不同。Dr. GRPO 的分析去掉与题目相关的标准差分母，并用固定长度尺度替代与回答相关的分母。对错误回答长度分布的观察，有助于区分策略真正学会检查步骤和目标函数引起的变长。<a href="https://arxiv.org/abs/2503.20783">Liu 等，GRPO 偏差分析</a></p>
+<p>还有一个容易漏掉的小量。组均值包含当前回答自身。若 G 个回答条件独立、取未标准化的奖励差、使用真正同策略的序列梯度，则 E[(R<sub>i</sub>−组均值)∇logπ(y<sub>i</sub>)] 是原梯度的 (G−1)/G 倍。推导时将组均值拆成自身项及 G−1 个独立项，后者乘分数函数的期望是零。用其余 G−1 个回答的均值作为留一基线，可消掉这一缩放。加上概率比剪裁、标准差或长度权重后，需要重新检查所估计的目标。</p>
+<h2 id="s4">三条训练路线中的数据和反馈</h2>
+<ul>
+<li><strong>DeepSeek-R1-Zero 与 R1。</strong> 前者直接从 DeepSeek-V3-Base 出发，采用正确性和格式奖励。R1 则有冷启动示范、面向推理的 RL、筛选生成样本的 SFT，以及面向一般使用场景的 RL。技术报告写明约 60 万推理样本与约 20 万非推理样本组成后续 SFT 数据；将“80 万样本”全部视为同一种推理轨迹会误读蒸馏配方。<a href="https://arxiv.org/html/2501.12948v1#S2.SS3.SSS3">DeepSeek-R1 §2.3.3</a></li>
+<li><strong>Kimi k1.5。</strong> 把数据难度、长回答、长度控制及 long-to-short 迁移一起设计。训练时对已能稳定做对的问题继续采许多轨迹，边际信号会很少；过难的问题也可能全错。其报告还讨论了长短序列异步结束时的生成成本。评价短推理模型时，应同时报告准确率和为此耗用的 token。<a href="https://arxiv.org/abs/2501.12599">Kimi k1.5 技术报告</a></li>
+<li><strong>Qwen3 与交互任务。</strong> 课程讲到长推理冷启动、推理 RL、融合直接回答与思考模式、最后的一般性 RL。按要求切换模式给了用户推理预算的控制权。到软件工程任务，一次动作之后还会有环境反馈，轨迹包括查看文件、编辑与运行测试。需固定初始仓库快照、隔离测试环境、分开计模型错误与环境失败，否则奖励可能主要反映基础设施状况。<a href="https://arxiv.org/abs/2505.09388">Qwen3 技术报告</a></li>
+</ul>
+<p id="check-19"><strong>核查 · 如何读“超过 o1”。</strong> 第 26 页用一句话概括 R1 的表现。原报告表 4 的对手是 o1-1217：AIME 2024 的 pass@1，R1 为 79.8、o1 为 79.2；GPQA Diamond 则为 71.5 和 75.7。两个例子已足以说明顺序随任务变化。该表是论文在指定解码与评测设置下的报告值；单个小差值还需要不确定性分析。第 29 页的“顿悟”同样应作为生成案例理解，后续研究也在基础模型观察到类似措辞。<a href="https://arxiv.org/html/2501.12948v1#S3.T4">DeepSeek-R1 表 4</a> · <a href="https://arxiv.org/abs/2503.20783">基础模型对照</a></p>
+<h2 id="s5">把采样成本也记入实验</h2>
+<p>一个批次中，若 31 条回答分别用 200 token、另 1 条用 8000 token，则总生成量为 14,200 token。按最长长度静态填充会占用 256,000 个位置；实际系统可用连续批处理、分页 KV 缓存及动态补位减少浪费。训练时记录采样策略版本、真实响应长度、截断率、判分失败原因、单位时间有效 token 和奖励分布。独立评测使用固定采样温度、输出上限和采样次数，并分别报告单次正确率与多次尝试至少一次成功的概率。</p>
+<details><summary>自测：提高 G 一定优于增加问题数量吗？</summary><p>固定生成总预算时，提高 G 会改善同一道题的对比并减少全同组，但也减少不同题目的覆盖。若题目本已中等难度且组内常有对错样本，进一步增加 G 的收益可能很小。可保持生成 token 总数相同，比较每组有效信号、不同题数、单位成本留出集正确率，再作选择。</p></details>
+<p>对应幻灯片第 5–24 页（PPO 与 GRPO）、第 25–54 页（模型案例）、第 55–60 页（交互环境）。<a href="https://www.youtube.com/watch?v=dIFAi87Ws4E&amp;t=834s">13:54 组内优势</a> · <a href="https://www.youtube.com/watch?v=dIFAi87Ws4E&amp;t=1362s">22:42 长度归一化</a> · <a href="../materials/lectures/lecture_16.pdf">第 16 讲原幻灯片</a></p>
+<h2 id="s6">对照幻灯片阅读</h2>
+<div class="scroll"><table><thead><tr><th>原件位置</th><th>阅读要点</th></tr></thead><tbody>
+<tr><th scope="row"><a href="../materials/lectures/lecture_16.pdf#page=1">第 1–9 页</a></th><td>把开放式偏好替换为能自动判定的结果反馈。按 token 定义状态和动作，按完整回答定义终局分数。</td></tr>
+<tr><th scope="row"><a href="../materials/lectures/lecture_16.pdf#page=10">第 10–16 页</a></th><td>逐页走过 AlpacaFarm 的采样、概率比、值函数和奖励塑形。把终止 token、KL 项、累积回报与优势的数组形状对齐。</td></tr>
+<tr><th scope="row"><a href="../materials/lectures/lecture_16.pdf#page=17">第 17–24 页</a></th><td>用同题多回答构造组基线。对比标准差、回答长度和剪裁项的作用；对照第 23 页的两个公式检查优化器如何给样本加权。</td></tr>
+<tr><th scope="row"><a href="../materials/lectures/lecture_16.pdf#page=25">第 25–30 页</a></th><td>区分 R1-Zero 的正确率奖励、格式奖励和生成案例。“顿悟”措辞的出现还需要与基础模型对照。</td></tr>
+<tr><th scope="row"><a href="../materials/lectures/lecture_16.pdf#page=31">第 31–38 页</a></th><td>追踪 R1 的冷启动、推理 RL、拒绝采样、通用微调与蒸馏。作者报告尝试过程奖励与树搜索时遇到的困难，外推时需保留任务条件。</td></tr>
+<tr><th scope="row"><a href="../materials/lectures/lecture_16.pdf#page=39">第 39–48 页</a></th><td>沿 Kimi 的难度筛选、长度奖励、课程安排与训练基础设施阅读。与“只学成功轨迹”的专家迭代比较，关注固定采样预算下的差别。</td></tr>
+<tr><th scope="row"><a href="../materials/lectures/lecture_16.pdf#page=49">第 49–54 页</a></th><td>读 Qwen3 的思考模式融合、可用推理预算及阶段消融。分开观察数学能力和一般指令任务的趋势。</td></tr>
+<tr><th scope="row"><a href="../materials/lectures/lecture_16.pdf#page=55">第 55–61 页</a></th><td>从仓库上下文和拉取请求构造任务，再训练领域专家并蒸馏。代理的工具调用带来环境状态、执行结果和更长的轨迹。</td></tr></tbody></table></div>
+</article><nav class="pager"><a href="15.html">← 中期训练、监督微调与 RLHF</a><a href="17.html">多模态语言模型 →</a></nav></main></body></html>

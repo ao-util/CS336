@@ -1,0 +1,111 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>集合通信与并行训练 · 英文课堂演示 · CS336 中文讲义</title><link rel="stylesheet" href="../assets/reader.css"></head><body><main class="reader"><nav class="crumb"><a href="../index.html">全课程目录</a>　/　<a href="../chapters/07.html">中文讲义</a></nav><p class="eyebrow">课程原件　/　课堂执行轨迹</p><h1>集合通信与并行训练 · 英文课堂演示</h1><div class="links"><a href="../materials/lectures/lecture_07.py">Python 源文件</a> <a href="https://cs336.stanford.edu/lectures/?trace=lecture_07">官网交互演示</a> <a href="../materials/lectures/var/traces/lecture_07.json">原始轨迹 JSON</a></div><details class="toc"><summary>本页目录</summary><a href="#s1">Lecture 7: parallelism</a><a href="#s2">Part 1: building blocks of distributed communication/computation</a><a href="#s3">NVIDIA Collective Communication Library (NCCL)</a><a href="#s4">Part 2: distributed training</a><a href="#s5">Summary</a></details><article><p>按官方执行记录排列讲解、图片和变量检查结果。完整控制流见 Python 源文件。</p><h3>main</h3><h2 id="s1">Lecture 7: parallelism</h2><p>Last week: parallelism within a single GPU</p><p>This week: parallelism across multiple GPUs</p><figure><img alt="gpu-node-overview.png" loading="lazy" src="../materials/lectures/images/gpu-node-overview.png"/></figure><p>In both cases, **compute** (arithmetic logic units) is far from inputs/outputs (**data**).</p><p>Unifying theme: orchestrate computation to avoid data transfer bottlenecks</p><p>Generalized hierarchy:</p><p>- Single node, single GPU: L1 cache / shared memory (fastest)</p><p>- Single node, single GPU: HBM</p><p>- Single node, multi-GPU: NVLink/NVSwitch</p><p>- Multi-node, multi-GPU: Infiniband/Ethernet (slowest)</p><p>Last week: reduce memory accesses via fusion/tiling</p><p>This week: reduce communication across GPUs/nodes via replication/sharding</p><p>Why do multi-GPU?</p><p>1. Your parameters (optimizer state + gradients + activations) don't fit on a single GPU.</p><p>2. You want to use more GPUs (more FLOPs) to train faster.</p><p><a href="../materials/lectures/var/traces/lecture_07_stdout.txt">[stdout for this lecture]</a></p><h2 id="s2">Part 1: building blocks of distributed communication/computation</h2><h3>collective_operations</h3><p>**Collective operations** are the conceptual primitives used for distributed programming </p><p><a href="https://en.wikipedia.org/wiki/Collective_operation">[article]</a></p><p>- These are classic in the parallel programming literature from the 1980s.</p><p>- *Collective* means that you specify a general communication pattern across many devices.</p><p>- This can be better/faster than managing point-to-point communication yourself.</p><p>**Setup**:</p><figure><img alt="ranks.png" loading="lazy" src="../materials/lectures/images/ranks.png"/></figure><p>- **Rank**: a particular device/GPU (e.g., 0, 1, 2, 3)</p><p>- **World size**: total number of devices (e.g., 4)</p><p>Operations:</p><p>- Broadcast, scatter, gather, reduce (foundations)</p><p>- All-gather, reduce-scatter, all-reduce (workhorse)</p><p>- All-to-all (for MoEs)</p><p>**Broadcast**: copy from rank 0 to all ranks</p><p>Minor use case: rank 0 loads initial checkpoint and broadcasts to all ranks</p><p>**Scatter** tensor on rank 0 to all ranks</p><p>Note: stepping stone to understanding reduce-scatter</p><p>**Gather** pieces from all ranks to rank 0 (opposite of scatter)</p><p>Note: stepping stone to understanding all-gather</p><p>**Reduce** pieces from all ranks to rank 0, applying some operation (e.g., sum, min, max)</p><p>Note: stepping stone to understanding all-reduce</p><p>**All-gather**: perform gather to all ranks, not just rank 0</p><p>Use case: each rank holds parameter shard, gather to get full parameters for forward pass</p><p>**Reduce-scatter**: perform reduce on each dimension, scatter results</p><p>Use case: after backward pass, sum gradients from different data shards, but distribute storage</p><p>**All-reduce** = reduce-scatter + all-gather</p><p>Use case: after backward pass, sum gradients from different data shards, but replicate full parameters</p><p>Breaking all-reduce into reduce-scatter + all-gather allows for flexibility (e.g., ZeRO/FSDP)</p><p>**All-to-all**: each rank sends each other rank some tensor (most general)</p><p>Notes:</p><p>- Useful for MoEs: each rank has split of data and subset of experts; need to route data to experts</p><p>- For balanced splits, all-to-all looks like transpose</p><p>- Also handles unbalanced splits (but want splits to be as balanced as possible)</p><p>Way to remember the terminology:</p><p>- Reduce: performs some associative/commutative operation (sum, min, max)</p><p>- Scatter is inverse of gather</p><p>- All: means destination is all devices</p><h3>main</h3><h3>hardware</h3><p>Classic (in the home):</p><figure><img alt="image-b0641f11a73711b3078acbd257b0c805-https_media_springernature_com_lw685_spri" loading="lazy" src="../materials/lectures/var/files/image-b0641f11a73711b3078acbd257b0c805-https_media_springernature_com_lw685_springer-static_image_art_3A10_1186_2Fs42774-021-00098-3_MediaObjects_42774_2021_98_Fig1_HTML_png_as_webp"/></figure><p>- GPUs on same node communicate via a PCI(e) bus (v7.0, 16 lanes =&gt; 242 GB/s) </p><p><a href="https://en.wikipedia.org/wiki/PCI_Express">[article]</a></p><p>- GPUs on different nodes communicate via Ethernet (~200 MB/s)</p><p>Modern (in the data center):</p><figure><img alt="gpu-node-overview.png" loading="lazy" src="../materials/lectures/images/gpu-node-overview.png"/></figure><p>Typical setup:</p><p>- 8 GPUs per node, connected by NVLink to an NVSwitch (B200s' NVLink 5.0 gets 1.8 TB/s; HBM was 8 TB/s)</p><p>- 256 nodes per pod, connected by Infiniband (via PCIe -&gt; HCA / Infiniband NIC -&gt; Infiniband cable) (~0.05 TB/s)</p><p>- N pods per cluster / datacenter, connected by Ethernet (via PCIe -&gt; CPU)</p><p>Bypassing the CPU:</p><p>- Ethernet requires passing through the CPU (copying data to kernel socket buffer, build TCP packets, copy to NIC ring buffer)</p><p>- Remote Direct Memory Access (RDMA): allows one GPU to directly read/write another GPU's memory without involving the CPU</p><p>- Infiniband supports RDMA, but standard Ethernet does not</p><p>Advancements:</p><p>- GB200/GB300 NVL72: 8 GPUs per tray, 9 trays per rack -&gt; 72 GPUs in one NVLink domain</p><p>- RDMA over Converged Ethernet (RoCE): Ethernet bypasses CPU, similar but cheaper/weaker than Infiniband, used by Meta</p><h2 id="s3">NVIDIA Collective Communication Library (NCCL)</h2><p>NCCL translates collective operations into low-level packets that are sent between GPUs. </p><p><a href="https://www.nvidia.com/en-us/on-demand/session/gtcspring21-s31880/">[talk]</a></p><p>- Detects topology of hardware (e.g., number of nodes, switches, NVLink/PCIe)</p><p>- Optimizes the path between GPUs</p><p>- Launches GPU kernels to send/receive data</p><h3>main</h3><h3>torch_distributed</h3><p>PyTorch distributed library (`torch.distributed`) </p><p><a href="https://pytorch.org/docs/stable/distributed.html">[documentation]</a></p><p>- Provides clean interface for collective operations (e.g., `all_gather_into_tensor`)</p><p>- Supports multiple backends for different hardware: gloo (CPU), nccl (GPU)</p><p>- Also supports higher-level algorithms (e.g., `FullyShardedDataParallel`) [not used in this course]</p><p>Let's walk through some examples.</p><h3>spawn</h3><h3>collective_operations_main</h3><pre>def collective_operations_main(rank: int, world_size: int):  # @inspect rank world_size
+{
+ "rank": {
+  "type": "int",
+  "contents": 0,
+  "dtype": null,
+  "shape": null
+ },
+ "world_size": {
+  "type": "int",
+  "contents": 4,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>setup</h3><h3>collective_operations_main</h3><p>Indeed, all-reduce = reduce-scatter + all-gather!</p><h3>cleanup</h3><h3>collective_operations_main</h3><h3>spawn</h3><h3>__exit__</h3><h3>spawn</h3><h3>torch_distributed</h3><h3>main</h3><h3>benchmarking</h3><p>How fast does communication happen?</p><h3>spawn</h3><h3>all_reduce</h3><h3>spawn</h3><h3>benchmarking</h3><h3>spawn</h3><h3>reduce_scatter</h3><h3>spawn</h3><h3>benchmarking</h3><p>References:</p><p><a href="https://github.com/NVIDIA/nccl-tests/blob/master/doc/PERFORMANCE.md#allreduce">[How to reason about collective operations]</a></p><p><a href="https://github.com/stas00/ml-engineering/blob/master/network/benchmarks/all_reduce_bench.py">[Sample benchmarking code]</a></p><h3>main</h3><h2 id="s4">Part 2: distributed training</h2><p>Walk through bare-bones implementations of each strategy on deep MLPs.</p><p>Recall that MLPs are the compute bottleneck in Transformers, so this is representative.</p><h3>data_parallelism</h3><figure><img alt="data-parallelism.png" loading="lazy" src="../materials/lectures/images/data-parallelism.png"/></figure><p>Sharding strategy: each rank gets a slice of the data</p><h3>generate_sample_data</h3><h3>data_parallelism</h3><h3>spawn</h3><h3>data_parallelism_main</h3><pre>batch_size = data.size(0)  # @inspect batch_size
+{
+ "batch_size": {
+  "type": "int",
+  "contents": 128,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>num_dim = data.size(1)  # @inspect num_dim
+{
+ "num_dim": {
+  "type": "int",
+  "contents": 1024,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>local_batch_size = int_divide(batch_size, world_size)  # @inspect local_batch_size @stepover
+{
+ "local_batch_size": {
+  "type": "int",
+  "contents": 32,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>start_index = rank * local_batch_size  # @inspect start_index
+{
+ "start_index": {
+  "type": "int",
+  "contents": 0,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>end_index = start_index + local_batch_size  # @inspect end_index
+{
+ "end_index": {
+  "type": "int",
+  "contents": 32,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>get_init_params</h3><h3>data_parallelism_main</h3><h3>spawn</h3><h3>data_parallelism</h3><p>Notes:</p><p>- Losses are different across ranks (computed on local data)</p><p>- Gradients are all-reduced to be the same across ranks</p><p>- Therefore, parameters remain the same across ranks</p><p>Next time: FSDP/ZeRO: use all-gather and reduce-scatter to avoid holding all parameters in memory</p><h3>main</h3><h3>tensor_parallelism</h3><figure><img alt="tensor-parallelism.png" loading="lazy" src="../materials/lectures/images/tensor-parallelism.png"/></figure><p>Sharding strategy: each rank gets part of each layer, transfer all data/activations</p><h3>generate_sample_data</h3><h3>tensor_parallelism</h3><h3>spawn</h3><h3>tensor_parallelism_main</h3><pre>batch_size = data.size(0)  # @inspect batch_size
+{
+ "batch_size": {
+  "type": "int",
+  "contents": 128,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>num_dim = data.size(1)  # @inspect num_dim
+{
+ "num_dim": {
+  "type": "int",
+  "contents": 1024,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>local_num_dim = int_divide(num_dim, world_size)  # Shard `num_dim`  @inspect local_num_dim @stepover
+{
+ "local_num_dim": {
+  "type": "int",
+  "contents": 256,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>get_init_params</h3><h3>tensor_parallelism_main</h3><h3>spawn</h3><h3>tensor_parallelism</h3><h3>main</h3><h3>pipeline_parallelism</h3><figure><img alt="pipeline-parallelism.png" loading="lazy" src="../materials/lectures/images/pipeline-parallelism.png"/></figure><p>Sharding strategy: each rank gets subset of layers, transfer all data/activations</p><h3>generate_sample_data</h3><h3>pipeline_parallelism</h3><h3>spawn</h3><h3>pipeline_parallelism_main</h3><pre>batch_size = data.size(0)  # @inspect batch_size
+{
+ "batch_size": {
+  "type": "int",
+  "contents": 128,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>num_dim = data.size(1)  # @inspect num_dim
+{
+ "num_dim": {
+  "type": "int",
+  "contents": 1024,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>local_num_layers = int_divide(num_layers, world_size)  # @inspect local_num_layers @stepover
+{
+ "local_num_layers": {
+  "type": "int",
+  "contents": 2,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>micro_batch_size = int_divide(batch_size, num_micro_batches)  # @inspect micro_batch_size @stepover
+{
+ "micro_batch_size": {
+  "type": "int",
+  "contents": 32,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>summarize_tensor</h3><h3>pipeline_parallelism_main</h3><h3>summarize_tensor</h3><h3>pipeline_parallelism_main</h3><p>Not handled: overlapping communication/computation to eliminate pipeline bubbles</p><h3>spawn</h3><h3>pipeline_parallelism</h3><h3>main</h3><p>What's missing?</p><p>- Communication/computation overlap</p><p>- More general models (with attention, etc.)</p><p>- Other forms of parallelism (e.g., sequence parallelism, expert parallelism, combinations)</p><p>- Jax/TPUs: just define the model, the sharding strategy, and the Jax compiler handles the rest </p><p><a href="https://crfm.stanford.edu/2023/06/16/levanter-1_0-release.html">[levanter]</a></p><p>- But we're doing PyTorch so you can see how one builds up from the primitives</p><h2 id="s5">Summary</h2><p>- Many ways to parallelize: data (batch), tensor/expert (width), pipeline (depth), sequence (length)</p><p>- Data parallelism: DDP (all-reduce), FSDP/ZeRO (all-gather + reduce-scatter)</p><p>- Tensor parallelism: requires very fast interconnects (e.g., NVLink)</p><p>- Pipeline parallelism: can work with slow interconnects, but need to work to reduce pipeline bubbles</p><p>- Can **re-compute** or store in **memory** or store in another GPUs memory and **communicate**</p><p>- Hardware is getting faster, but will always want bigger models, so will have this hierarchical structure</p></article></main></body></html>

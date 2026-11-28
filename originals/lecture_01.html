@@ -1,0 +1,6473 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>课程全景与字节对编码 · 英文课堂演示 · CS336 中文讲义</title><link rel="stylesheet" href="../assets/reader.css"></head><body><main class="reader"><nav class="crumb"><a href="../index.html">全课程目录</a>　/　<a href="../chapters/01.html">中文讲义</a></nav><p class="eyebrow">课程原件　/　课堂执行轨迹</p><h1>课程全景与字节对编码 · 英文课堂演示</h1><div class="links"><a href="../materials/lectures/lecture_01.py">Python 源文件</a> <a href="https://cs336.stanford.edu/lectures/?trace=lecture_01">官网交互演示</a> <a href="../materials/lectures/var/traces/lecture_01.json">原始轨迹 JSON</a></div><details class="toc"><summary>本页目录</summary><a href="#s1">CS336: Language Models From Scratch (Spring 2026)</a><a href="#s2">Why did we make this course?</a><a href="#s3">The industrialization of language models</a><a href="#s4">What can we learn in this class that transfers to frontier models?</a><a href="#s5">Intuitions? 🤷</a><a href="#s6">The bitter lesson</a><a href="#s7">accuracy = efficiency x resources</a><a href="#s8">Pre-neural (before 2010s)</a><a href="#s9">Neural ingredients (2010s)</a><a href="#s10">Early foundation models (late 2010s)</a><a href="#s11">Embracing scaling</a><a href="#s12">Open models</a><a href="#s13">Why you should take this course</a><a href="#s14">Why you should not take this course</a><a href="#s15">How you can follow along at home</a><a href="#s16">Assignments</a><a href="#s17">AI policy</a><a href="#s18">Compute</a><a href="#s19">Tokenization</a><a href="#s20">Model architecture</a><a href="#s21">Training</a><a href="#s22">Assignment 1 (basics)</a><a href="#s23">Basics</a><a href="#s24">Kernels</a><a href="#s25">Parallelism</a><a href="#s26">Inference</a><a href="#s27">Assignment 2 (systems)</a><a href="#s28">Assignment 3 (scaling laws)</a><a href="#s29">Evaluation</a><a href="#s30">Data curation</a><a href="#s31">Data processing</a><a href="#s32">Assignment 4 (data)</a><a href="#s33">Assignment 5 (alignment)</a><a href="#s34">Observations</a><a href="#s35">Byte Pair Encoding (BPE)</a><a href="#s36">Training the tokenizer</a><a href="#s37">Using the tokenizer</a></details><article><p>按官方执行记录排列讲解、图片和变量检查结果。完整控制流见 Python 源文件。</p><h3>main</h3><h3>welcome</h3><h2 id="s1">CS336: Language Models From Scratch (Spring 2026)</h2><figure><img alt="course-staff.png" loading="lazy" src="../materials/lectures/images/course-staff.png"/></figure><p>...bringing you the 3rd offering of CS336.</p><p>Lectures from 2nd offering (Spring 2025) are on [YouTube](https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_).</p><p>What's new?</p><p>- Same 'from scratch' philosophy</p><p>- Prioritize high value-per-time concepts, don't lose the forest for the trees</p><p>- More coverage of modern LM ingredients (mixture of experts, long-context, agents)</p><h3>main</h3><h3>why_this_course_exists</h3><h2 id="s2">Why did we make this course?</h2><p>Problem: researchers are becoming **disconnected** from the underlying technology.</p><p>- 2016: researchers implemented and trained their own models.</p><p>- 2018: researchers downloaded models (e.g., BERT) and fine-tuned them.</p><p>- Today: researchers prompt API models (e.g., GPT/Claude/Gemini).</p><p>Moving up levels of abstraction boosts productivity, but</p><p>- These abstractions are leaky (in contrast to programming languages or operating systems).</p><p>- There is still fundamental research to be done that requires tearing up the stack.</p><p>**Full understanding** of this technology is necessary for **fundamental research**.</p><p>Philosophy of this course: **understanding via building**.</p><p>But there's one small problem...</p><h2 id="s3">The industrialization of language models</h2><figure><img alt="image-dda46aa409183107fcd9201cd89dac21-https_upload_wikimedia_org_wikipedia_comm" loading="lazy" src="../materials/lectures/var/files/image-dda46aa409183107fcd9201cd89dac21-https_upload_wikimedia_org_wikipedia_commons_c_cc_Industrialisation_jpg"/></figure><p>Frontier models are really expensive:</p><p>- 2023: GPT-4 supposedly cost $100M to train. </p><p><a href="https://www.wired.com/story/openai-ceo-sam-altman-the-age-of-giant-ai-models-is-already-over/">[article]</a></p><p>- 2025: xAI builds cluster with 230K GPUs for training Grok. </p><p><a href="https://x.com/elonmusk/status/1947701807389515912">[article]</a></p><p>There are no public details on how frontier models are built.</p><p>From the GPT-4 technical report </p><p><a href="https://arxiv.org/pdf/2303.08774.pdf">[OpenAI+ 2023]</a></p><p>:</p><figure><img alt="gpt4-no-details.png" loading="lazy" src="../materials/lectures/images/gpt4-no-details.png"/></figure><p>Frontier models are out of reach for us.</p><p>We could build small language models (&lt;1B parameters), but this might not be representative of large language models.</p><p>Example 1: fraction of FLOPs spent in attention versus MLP changes with scale. </p><p><a href="https://x.com/stephenroller/status/1579993017234382849">[post]</a></p><figure><img alt="roller-flops.png" loading="lazy" src="../materials/lectures/images/roller-flops.png"/></figure><p>Example 2: emergence of behavior with scale </p><p><a href="https://arxiv.org/pdf/2206.07682">[Wei+ 2022]</a></p><figure><img alt="wei-emergence-plot.png" loading="lazy" src="../materials/lectures/images/wei-emergence-plot.png"/></figure><h2 id="s4">What can we learn in this class that transfers to frontier models?</h2><p>There are three types of knowledge:</p><p>- **Mechanics**: how things work (what a Transformer is, how model parallelism works)</p><p>- **Mindset**: squeezing the most out of the hardware, taking scaling seriously</p><p>- **Intuitions**: which data and modeling decisions yield good accuracy</p><p>We can teach mechanics and mindset (these do transfer).</p><p>We can only partially teach intuitions (do not necessarily transfer across scales).</p><h2 id="s5">Intuitions? 🤷</h2><p>Some design decisions are simply not (yet) justifiable and just come from experimentation.</p><p>Example: Noam Shazeer paper that introduced SwiGLU </p><p><a href="https://arxiv.org/pdf/2002.05202.pdf">[Shazeer 2020]</a></p><figure><img alt="divine-benevolence.png" loading="lazy" src="../materials/lectures/images/divine-benevolence.png"/></figure><h2 id="s6">The bitter lesson</h2><p>Wrong interpretation: scale is all that matters, algorithms don't matter.</p><p>Right interpretation: algorithms that scale are what matter.</p><h2 id="s7">accuracy = efficiency x resources</h2><p>In fact, efficiency is way more important at larger scales (can't afford to be wasteful).</p><p><a href="https://arxiv.org/abs/2005.04305">[Hernandez+ 2020]</a></p><p>showed 44x algorithmic efficiency on ImageNet between 2012 and 2019.</p><p>Framing: what is the best model one can build given a certain compute and data budget?</p><p>In other words, **maximize efficiency**!</p><h3>main</h3><h3>current_lm_landscape</h3><h2 id="s8">Pre-neural (before 2010s)</h2><p>- Language model to measure the entropy of English </p><p><a href="https://www.princeton.edu/~wbialek/rome/refs/shannon_51.pdf">[Shannon 1950]</a></p><p>- N-gram language models (used in machine translation and speech recognition systems) </p><p><a href="https://aclanthology.org/D07-1090.pdf">[Brants+ 2007]</a></p><h2 id="s9">Neural ingredients (2010s)</h2><p>- Long-Short Term Memory (LSTM) </p><p><a href="https://www.bioinf.jku.at/publications/older/2604.pdf">[Hochreiter+ 1997]</a></p><p>- First neural language model </p><p><a href="https://www.jmlr.org/papers/volume3/bengio03a/bengio03a.pdf">[Bengio+ 2003]</a></p><p>- Sequence-to-sequence modeling (for machine translation) </p><p><a href="https://arxiv.org/pdf/1409.3215.pdf">[Sutskever+ 2014]</a></p><p>- Adam optimizer </p><p><a href="https://arxiv.org/pdf/1412.6980.pdf">[Kingma+ 2014]</a></p><p>- Attention mechanism (for machine translation) </p><p><a href="https://arxiv.org/pdf/1409.0473.pdf">[Bahdanau+ 2014]</a></p><p>- Transformer architecture (for machine translation) </p><p><a href="https://arxiv.org/pdf/1706.03762.pdf">[Vaswani+ 2017]</a></p><p>- Mixture of experts </p><p><a href="https://arxiv.org/pdf/1701.06538.pdf">[Shazeer+ 2017]</a></p><p>- Model parallelism </p><p><a href="https://arxiv.org/pdf/1811.06965.pdf">[Huang+ 2018]</a></p><p><a href="https://arxiv.org/abs/1910.02054">[Rajbhandari+ 2019]</a></p><p><a href="https://arxiv.org/pdf/1909.08053.pdf">[Shoeybi+ 2019]</a></p><h2 id="s10">Early foundation models (late 2010s)</h2><p>- ELMo: pretraining with LSTMs, fine-tuning improves downstream tasks </p><p><a href="https://arxiv.org/abs/1802.05365">[Peters+ 2018]</a></p><p>- BERT: pretraining with Transformer, fine-tuning improves downstream tasks </p><p><a href="https://arxiv.org/abs/1810.04805">[Devlin+ 2018]</a></p><p>- Google's T5 (11B): cast everything as text-to-text </p><p><a href="https://arxiv.org/pdf/1910.10683.pdf">[Raffel+ 2019]</a></p><h2 id="s11">Embracing scaling</h2><p>- OpenAI's GPT-2 (1.5B): fluent text, first signs of zero-shot </p><p><a href="https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf">[Radford+ 2019]</a></p><p>- Scaling laws: provide hope / predictability for scaling </p><p><a href="https://arxiv.org/pdf/2001.08361.pdf">[Kaplan+ 2020]</a></p><p>- OpenAI's GPT-3 (175B): in-context learning </p><p><a href="https://arxiv.org/pdf/2005.14165.pdf">[Brown+ 2020]</a></p><p>- Google's PaLM (540B): massive scale, undertrained </p><p><a href="https://arxiv.org/pdf/2204.02311.pdf">[Chowdhery+ 2022]</a></p><p>- DeepMind's Chinchilla (70B): compute-optimal scaling laws </p><p><a href="https://arxiv.org/pdf/2203.15556.pdf">[Hoffmann+ 2022]</a></p><h2 id="s12">Open models</h2><p>Early attempts (attempts to replicate GPT-3):</p><p>- EleutherAI's open datasets (The Pile) and models (GPT-J) </p><p><a href="https://arxiv.org/pdf/2101.00027.pdf">[Gao+ 2020]</a></p><p><a href="https://arankomatsuzaki.wordpress.com/2021/06/04/gpt-j/">[Wang+ 2021]</a></p><p>- Meta's OPT (175B): GPT-3 replication, lots of hardware issues </p><p><a href="https://arxiv.org/pdf/2205.01068.pdf">[Zhang+ 2022]</a></p><p>- Hugging Face / BigScience's BLOOM (176B): focused on data sourcing </p><p><a href="https://arxiv.org/abs/2211.05100">[Workshop+ 2022]</a></p><p>Credible open-weight models (weights + paper):</p><p>- Meta's Llama models </p><p><a href="https://arxiv.org/pdf/2302.13971.pdf">[Touvron+ 2023]</a></p><p><a href="https://arxiv.org/pdf/2307.09288.pdf">[Touvron+ 2023]</a></p><p><a href="https://arxiv.org/abs/2407.21783">[Grattafiori+ 2024]</a></p><p>- Mistral's models </p><p><a href="https://arxiv.org/pdf/2310.06825.pdf">[Jiang+ 2023]</a></p><p><a href="https://arxiv.org/pdf/2401.04088.pdf">[Jiang+ 2024]</a></p><p>- DeepSeek's models </p><p><a href="https://arxiv.org/pdf/2401.02954.pdf">[DeepSeek-AI+ 2024]</a></p><p><a href="https://arxiv.org/abs/2405.04434">[DeepSeek-AI+ 2024]</a></p><p><a href="https://arxiv.org/pdf/2412.19437.pdf">[DeepSeek-AI+ 2024]</a></p><p><a href="https://arxiv.org/pdf/2501.12948.pdf">[DeepSeek-AI+ 2025]</a></p><p><a href="https://arxiv.org/abs/2512.02556">[DeepSeek-AI+ 2025]</a></p><p>- Alibaba's Qwen models </p><p><a href="https://arxiv.org/abs/2412.15115">[Qwen+ 2024]</a></p><p><a href="https://arxiv.org/abs/2505.09388">[Yang+ 2025]</a></p><p>- Moonshot's Kimi models </p><p><a href="https://arxiv.org/pdf/2501.12599.pdf">[Kimi Team 2025]</a></p><p><a href="https://arxiv.org/abs/2602.02276">[Kimi Team 2026]</a></p><p>- Z.ai's GLM models </p><p><a href="https://arxiv.org/abs/2508.06471">[GLM-4.5 Team 2025]</a></p><p><a href="https://arxiv.org/abs/2602.15763">[GLM-5-Team 2026]</a></p><p>- Minimax's models </p><p><a href="https://www.minimax.io/news/minimax-m25">[[MiniMax M2.5]]</a></p><p>- Xiaomi's MIMO models </p><p><a href="https://mimo.xiaomi.com/mimo-v2-pro">[[Xiaomi MIMO v2]]</a></p><p>These models are approaching closed models (GPT, Claude, Gemini, etc.).</p><p>Open-source models (weights + paper + code + data):</p><p>- AI2's Olmo models </p><p><a href="https://arxiv.org/pdf/2402.00838.pdf">[Groeneveld+ 2024]</a></p><p><a href="https://arxiv.org/abs/2501.00656">[Team OLMo 2024]</a></p><p><a href="https://arxiv.org/abs/2512.13961">[Team Olmo 2025]</a></p><p>- NVIDIA's Nemotron models </p><p><a href="https://arxiv.org/pdf/2402.16819.pdf">[Parmar+ 2024]</a></p><p><a href="https://arxiv.org/abs/2512.20856">[NVIDIA+ 2025]</a></p><p>- Marin's models (open development) </p><p><a href="https://marin.readthedocs.io/en/latest/reports/marin-8b-retro/">[[Marin 8B retro]]</a></p><p><a href="https://marin.readthedocs.io/en/latest/reports/marin-32b-retro/">[[Marin 32B retro]]</a></p><p>Openness is important for trust and innovation </p><p><a href="https://arxiv.org/abs/2403.07918">[Kapoor+ 2024]</a></p><p>Ideas from open models enable us to teach CS336.</p><p>What is a language model?</p><p>- 2018 (BERT): something you fine-tune</p><p>- 2020 (GPT-3): something you prompt</p><p>- 2022 (ChatGPT): something you talk to </p><p><a href="https://huggingface.co/datasets/HuggingFaceTB/smoltalk/viewer/all/train?row=72&amp;conversation-viewer=72">[example conversation]</a></p><p>- 2026 (agents): something that acts autonomously </p><p><a href="https://huggingface.co/datasets/nebius/SWE-rebench-openhands-trajectories/viewer/default/train?conversation-viewer=1">[example trace]</a></p><p>The fundamentals are the same (attention, kernels, optimization).</p><p>The specs are different (longer context, inference efficiency matters even more).</p><h3>main</h3><h3>what_is_this_program</h3><p>This is an *executable lecture*, a program whose execution delivers the content of a lecture.</p><p>Executable lectures make it possible to:</p><p>- view and run code (since everything is code!),</p><pre>total = 0  # @inspect total
+{
+ "total": {
+  "type": "int",
+  "contents": 0,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>for x in [1, 2, 3]:  # @inspect x
+{
+ "x": {
+  "type": "int",
+  "contents": 1,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>total += x  # @inspect total
+{
+ "total": {
+  "type": "int",
+  "contents": 1,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>for x in [1, 2, 3]:  # @inspect x
+{
+ "x": {
+  "type": "int",
+  "contents": 2,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>total += x  # @inspect total
+{
+ "total": {
+  "type": "int",
+  "contents": 3,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>for x in [1, 2, 3]:  # @inspect x
+{
+ "x": {
+  "type": "int",
+  "contents": 3,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>total += x  # @inspect total
+{
+ "total": {
+  "type": "int",
+  "contents": 6,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>for x in [1, 2, 3]:  # @inspect x
+{
+ "x": {
+  "type": "int",
+  "contents": 3,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>- see the hierarchical structure of the lecture</p><h3>main</h3><h3>course_logistics</h3><p>All information online: </p><p><a href="https://stanford-cs336.github.io/spring2026/">[course website]</a></p><p>This is a 5-unit class.</p><p>Comment from Spring 2024 course evaluation:</p><p>&gt; *The entire assignment was approximately the same amount of work as all 5 assignments from CS 224n plus the final project. And that's just the first homework assignment.*</p><h2 id="s13">Why you should take this course</h2><p>- You have an obsessive need to understand how things work.</p><p>- You want to build up your research engineering muscles.</p><h2 id="s14">Why you should not take this course</h2><p>- You actually want to get research done this quarter. (Talk to your advisor.)</p><p>- You are interested in learning about the hottest new techniques in AI (e.g., multimodality, RAG, etc.). (You should take a seminar class for that.)</p><p>- You want to get good results on your own application domain. (You should just prompt or fine-tune an existing model.)</p><h2 id="s15">How you can follow along at home</h2><p>- All lecture materials and assignments will be posted online, so feel free to follow on your own.</p><p>- Lectures are recorded via [CGOE](https://cgoe.stanford.edu/).</p><h2 id="s16">Assignments</h2><p>- 5 assignments (basics, systems, scaling laws, data, alignment).</p><p>- No scaffolding code, but we provide unit tests and adapter interfaces to help you check correctness.</p><p>- Implement locally to test for correctness, then run on cluster for benchmarking (accuracy and speed).</p><p>- Leaderboard for some assignments (minimize perplexity given training budget).</p><h2 id="s17">AI policy</h2><p>- Coding agents can solve all the assignments, but you won't learn anything.</p><p>- AI can be tremendously useful for answering questions and tutoring.</p><p>- You must use our provided AGENTS.md file, which asks the AI to be pedagogically-minded.</p><p>- Please read our [AI policy guide](https://docs.google.com/document/d/1SZAlExB1qAc9izHt54gwunNpjKE6wXb8Y7yA_e-baK8/edit?tab=t.0).</p><h2 id="s18">Compute</h2><p>- Thanks to [Modal](https://modal.com/) for providing compute. 🙏</p><p>- Please read the [guide](https://docs.google.com/document/d/1cHE0iKVyXLJ3XpIs2XuXTmZ-HMmPk2hIPeCvy-AydMg/edit?tab=t.otis27tacaef) on how to access and use the compute.</p><h3>main</h3><h3>course_syllabus</h3><h3>basics</h3><p>Goal: be able to train a basic language model</p><p>Components: tokenization, model architecture, training</p><h2 id="s19">Tokenization</h2><p>What are the atoms that the model operates on?</p><p>Formally: a tokenizer converts between raw inputs (bytes) and sequences of integers (tokens)</p><figure><img alt="tokenized-example.png" loading="lazy" src="../materials/lectures/images/tokenized-example.png"/></figure><p>Popular tokenizer: **Byte-Pair Encoding** (BPE) </p><p><a href="https://arxiv.org/abs/1508.07909">[Sennrich+ 2015]</a></p><p>Intuition: break input into frequently-occuring chunks</p><p>Efficiency lens</p><p>- Reduce context length (1000 bytes → ~250 tokens)</p><p>- Adaptive computation (more modeling capacity on interesting parts of input)</p><p>The dream: tokenizer-free model architectures, which operate directly on bytes </p><p><a href="https://arxiv.org/abs/2105.13626">[Xue+ 2021]</a></p><p><a href="https://arxiv.org/pdf/2305.07185.pdf">[Yu+ 2023]</a></p><p><a href="https://arxiv.org/abs/2412.09871">[Pagnoni+ 2024]</a></p><p><a href="https://arxiv.org/abs/2406.19223">[Deiseroth+ 2024]</a></p><p><a href="https://arxiv.org/abs/2507.07955">[Hwang+ 2025]</a></p><p>These are promising, but have not yet been scaled up to the frontier.</p><h2 id="s20">Model architecture</h2><p>Starting point: original Transformer </p><p><a href="https://arxiv.org/pdf/1706.03762.pdf">[Vaswani+ 2017]</a></p><figure><img alt="transformer-architecture.png" loading="lazy" src="../materials/lectures/images/transformer-architecture.png"/></figure><p>Refinements:</p><p>- Activation functions: ReLU, SwiGLU </p><p><a href="https://arxiv.org/pdf/2002.05202.pdf">[Shazeer 2020]</a></p><p>- Positional encodings: sinusoidal, RoPE </p><p><a href="https://arxiv.org/pdf/2104.09864.pdf">[Su+ 2021]</a></p><p>- Normalization: LayerNorm, RMSNorm, QK norm, pre-norm versus post-norm </p><p><a href="https://arxiv.org/pdf/1607.06450.pdf">[Ba+ 2016]</a></p><p><a href="https://arxiv.org/abs/1910.07467">[Zhang+ 2019]</a></p><p><a href="https://arxiv.org/abs/2302.05442">[Dehghani+ 2023]</a></p><p><a href="https://arxiv.org/pdf/2002.04745.pdf">[Xiong+ 2020]</a></p><p>- Attention: full, sparse/local attention, group-query attention (GQA), multi-head latent attention (MLA) </p><p><a href="https://arxiv.org/pdf/1904.10509.pdf">[Child+ 2019]</a></p><p><a href="https://arxiv.org/pdf/2305.13245.pdf">[Ainslie+ 2023]</a></p><p><a href="https://arxiv.org/abs/2405.04434">[DeepSeek-AI+ 2024]</a></p><p>- Recurrence/state-space models/linear attention: Mamba, Gated DeltaNet </p><p><a href="https://arxiv.org/abs/2006.16236">[Katharopoulos+ 2020]</a></p><p><a href="https://arxiv.org/abs/2405.21060">[Dao+ 2024]</a></p><p><a href="https://arxiv.org/abs/2412.06464">[Yang+ 2024]</a></p><p><a href="https://arxiv.org/abs/2603.15569">[Lahoti+ 2026]</a></p><p>- MLP: dense, mixture of experts </p><p><a href="https://arxiv.org/pdf/1701.06538.pdf">[Shazeer+ 2017]</a></p><p><a href="https://arxiv.org/abs/2101.03961">[Fedus+ 2021]</a></p><p>- Shape (hidden dimension, depth, number of heads, number of experts)</p><h2 id="s21">Training</h2><p>How do you set the parameters of the model?</p><p>- Loss function (e.g., multi-token prediction) </p><p><a href="https://arxiv.org/abs/2404.19737">[Gloeckle+ 2024]</a></p><p><a href="https://arxiv.org/pdf/2412.19437.pdf">[DeepSeek-AI+ 2024]</a></p><p>- Optimizer (e.g., AdamW, SOAP, Muon) </p><p><a href="https://arxiv.org/pdf/1412.6980.pdf">[Kingma+ 2014]</a></p><p><a href="https://arxiv.org/pdf/1711.05101.pdf">[Loshchilov+ 2017]</a></p><p><a href="https://arxiv.org/abs/2409.11321">[Vyas+ 2024]</a></p><p><a href="https://kellerjordan.github.io/posts/muon/">[Keller 2024]</a></p><p>- Initialization scale (e.g., Xavier init, muP) </p><p><a href="https://proceedings.mlr.press/v9/glorot10a/glorot10a.pdf">[Glorot+ 2010]</a></p><p><a href="https://arxiv.org/abs/2203.03466">[Yang+ 2022]</a></p><p>- Learning rate schedule (e.g., cosine, WSD) </p><p><a href="https://arxiv.org/pdf/1608.03983.pdf">[Loshchilov+ 2016]</a></p><p><a href="https://arxiv.org/pdf/2404.06395.pdf">[Hu+ 2024]</a></p><p>- Regularization (e.g., dropout, weight decay)</p><p>- Batch size (e.g., critical batch size) </p><p><a href="https://arxiv.org/pdf/1812.06162.pdf">[McCandlish+ 2018]</a></p><p>- MoE specific: load balancing (e.g., aux-free) </p><p><a href="https://arxiv.org/abs/2408.15664">[Wang+ 2024]</a></p><p><a href="https://arxiv.org/pdf/2412.19437.pdf">[DeepSeek-AI+ 2024]</a></p><h2 id="s22">Assignment 1 (basics)</h2><p><a href="https://github.com/stanford-cs336/assignment1-basics">[GitHub]</a></p><p><a href="https://github.com/stanford-cs336/assignment1-basics/blob/main/cs336_spring2026_assignment1_basics.pdf">[PDF]</a></p><p>- Implement BPE tokenizer</p><p>- Implement Transformer, cross-entropy loss, AdamW optimizer, training loop</p><p>- Do resource accounting</p><p>- Train on TinyStories and OpenWebText</p><p>- Leaderboard: minimize OpenWebText perplexity given 45 minutes on a B200 </p><p><a href="https://github.com/stanford-cs336/spring2025-assignment1-basics-leaderboard">[last year's leaderboard]</a></p><p>High-level principle: everything is about balancing the following:</p><p>- Expressivity (can represent complex dependencies in the data)</p><p>- Stability (keep parameter and gradient norms in goldilocks zone)</p><p>- Efficiency (runs fast on hardware, both training and inference)</p><h3>course_syllabus</h3><h3>systems</h3><p>Goal: squeeze the most out of the hardware (GPU or TPU)</p><p>Components: kernels, parallelism, inference</p><h2 id="s23">Basics</h2><p>- Resource accounting: memory and compute characteristics of a model</p><pre>total_flops = 6 * 70e9 * 1e12  # Training 70B parameters on 1T tokens = 4.2e23 FLOPs @inspect total_flops
+{
+ "total_flops": {
+  "type": "float",
+  "contents": 4.2e+23,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><figure><img alt="compute-memory.png" loading="lazy" src="../materials/lectures/images/compute-memory.png"/></figure><p>- Model parameters must be moved from memory (HBM) to the compute (SMs)</p><p>- Example: B200 can perform 2.25 PFLOP/sec (bf16) with 8TB/sec memory bandwidth</p><p>- Roofline analysis: understand whether we're compute-bound or memory-bound</p><p>- Benchmarking and profiling (nsight): see what happens in practice</p><p>[DGX B200](https://docs.nvidia.com/dgx/dgxb200-user-guide/introduction-to-dgxb200.html):</p><figure><img alt="image-d41d89a3b5f61b2597e9a608032479f0-https_docs_nvidia_com_dgx_dgxb200-user-gu" loading="lazy" src="../materials/lectures/var/files/image-d41d89a3b5f61b2597e9a608032479f0-https_docs_nvidia_com_dgx_dgxb200-user-guide__images_dgx-b200-system-topology_png"/></figure><h2 id="s24">Kernels</h2><p>- Kernel is a function that runs on GPU</p><p>- When using PyTorch, each primitive operation launches a standard kernel</p><p>- Can write custom kernels to make GPUs go brrr</p><p>- Principle: organize computation to minimize data movement</p><p>- Naive: read HBM; compute A; write HBM; read HBM; compute B; write HBM</p><p>- Fused: read HBM; compute A and B; write HBM</p><p>- Strategies: operator fusion (matmul + activation), tiling (FlashAttention)</p><p>- Warp divergence, memory coalescing, bank conflicts, occupancy, bulk-async memory transfers</p><p>- Write kernels in CUDA/**Triton**/CUTLASS/ThunderKittens</p><h2 id="s25">Parallelism</h2><p>- What if we have 1024 GPUs?</p><p>- Data movement between GPUs is even slower, but same 'minimize data movement' principle holds</p><p>- Use classic collective operations (e.g., gather, reduce, all-reduce)</p><p>- Shard memory (parameters, activations, gradients, optimizer states) across GPUs</p><p>- How to split computation: {data,tensor,pipeline,sequence,expert} parallelism</p><h2 id="s26">Inference</h2><p>Goal: generate tokens given a prompt (needed to actually use models!)</p><p>Inference is also needed for reinforcement learning, test-time compute, evaluation</p><p>Two phases: prefill and decode</p><figure><img alt="prefill-decode.png" loading="lazy" src="../materials/lectures/images/prefill-decode.png"/></figure><p>- Prefill (similar to training): tokens are given, can process all at once (compute-bound)</p><p>- Decode: need to generate one token at a time (memory-bound)</p><p>Methods to speed up decoding:</p><p>- Use cheaper model (via model pruning, quantization, distillation)</p><p>- Speculative decoding: use a cheaper "draft" model to generate multiple tokens, then use the full model to score in parallel (exact decoding!)</p><p>- Systems optimizations: fused kernels, continuous batching</p><h2 id="s27">Assignment 2 (systems)</h2><p><a href="https://github.com/stanford-cs336/assignment2-systems">[GitHub]</a></p><p><a href="https://github.com/stanford-cs336/assignment2-systems/blob/spring2025/cs336_spring2025_assignment2_systems.pdf">[PDF from Spring 2025]</a></p><p>- Implement a fused RMSNorm kernel in Triton</p><p>- Implement distributed data parallel training</p><p>- Implement optimizer state sharding</p><p>- Benchmark and profile the implementations</p><p>Recommended book: [How to Scale Your Model](https://jax-ml.github.io/scaling-book/)</p><p>- Nicely lays out how to approach systems for LLMs conceptually</p><p>- From Google, so it foregrounds TPUs, but high-level concepts are similar</p><h3>course_syllabus</h3><h3>scaling_laws</h3><p>Setting: if you had 1e25 FLOPs of compute, what hyperparameters would you use to train a good model?</p><p>Too expensive to do hyperparameter tuning at full scale!</p><p>Key conceptual shift: instead of a single scale, think of a **scaling recipe** (FLOPs → hyperparameters)</p><p>For a scaling recipe:</p><p>- Run experiments to compute the loss at various smaller scales (e.g., up to 1e24 FLOPs)</p><p>- Fit a scaling law to predict the loss of the scaling recipe at the target scale (e.g., 1e25 FLOPs)</p><p>Now you can:</p><p>1. Optimize the scaling recipe targeting a larger scale using smaller scale experiments</p><p>2. Predict the loss at the target scale before actually running the experiment!</p><p>Scaling laws don't happen automatically, they require careful construction of a scaling recipe.</p><p>Parameterize the model in a way to get **hyperparameter transfer** </p><p><a href="https://arxiv.org/abs/2203.03466">[Yang+ 2022]</a></p><p>Predictability is at least as important as optimality!</p><p>Question: given a FLOPs budget (C = 6 N D), use a bigger model (N) or train on more tokens (D)?</p><p>Classic compute-optimal scaling laws: </p><p><a href="https://arxiv.org/pdf/2001.08361.pdf">[Kaplan+ 2020]</a></p><p><a href="https://arxiv.org/pdf/2203.15556.pdf">[Hoffmann+ 2022]</a></p><p>- ISOFLOP curves: for multiple small FLOPs budgets, find optimal N</p><p>- Then fit a scaling law to extrapolate to large FLOPs budgets</p><figure><img alt="chinchilla-isoflop.png" loading="lazy" src="../materials/lectures/images/chinchilla-isoflop.png"/></figure><p>TL;DR: D = 20 N is roughly optimal (e.g., 70B parameter model should be trained on ~1.4T tokens)</p><p>Caveat: this doesn't take into account inference costs (want a smaller model)</p><p>Live example from Marin </p><p><a href="https://x.com/percyliang/status/2034367256277533100">[post]</a></p><figure><img alt="image-49c56e974c417eacabafcd41ab0a90f0-https_pbs_twimg_com_media_HDuErvvbsAAQ5Yt" loading="lazy" src="../materials/lectures/var/files/image-49c56e974c417eacabafcd41ab0a90f0-https_pbs_twimg_com_media_HDuErvvbsAAQ5Yt_format_jpg_name_4096x4096"/></figure><p>Should be done training this week, should see how well we match the preregistered loss!</p><h2 id="s28">Assignment 3 (scaling laws)</h2><p><a href="https://github.com/stanford-cs336/assignment3-scaling">[GitHub]</a></p><p><a href="https://github.com/stanford-cs336/assignment3-scaling/blob/master/cs336_spring2025_assignment3_scaling.pdf">[PDF from Spring 2025]</a></p><p>- We define a training API (hyperparameters → loss) based on previous runs</p><p>- Submit "training jobs" (under a FLOPs budget) and gather data points</p><p>- Fit scaling laws to the data points</p><p>- Submit extrapolated hyperparameters and loss predictions</p><p>- Leaderboard: minimize loss given FLOPs budget</p><h3>course_syllabus</h3><h3>data</h3><p>Question: What capabilities do we want the model to have?</p><p>Multilingual?  Good at conversation?  Agentic coding capabilities?</p><h2 id="s29">Evaluation</h2><p>What is the purpose of evaluation?</p><p>1. Internal: guide model development (smoothness across scales, relative performance matters)</p><p>2. External: measure absolute quality of a real use case (ecological validity matters)</p><p>Examples of evaluations:</p><p>1. Perplexity: ideally run on private documents not on Internet (avoid contamination)</p><p>2. Advanced use cases: GPQA, HLE, SWE-Bench, Terminal-Bench</p><p>LMs are general purpose, require a diverse set of evaluations!</p><h2 id="s30">Data curation</h2><p>- Data does not just fall from the sky.</p><p>- Sources: webpages crawled from the Internet, books, arXiv papers, GitHub code, etc.</p><figure><img alt="image-b3aebfa83a900cd491e70acf27806db3-https_ar5iv_labs_arxiv_org_html_2101_0002" loading="lazy" src="../materials/lectures/var/files/image-b3aebfa83a900cd491e70acf27806db3-https_ar5iv_labs_arxiv_org_html_2101_00027_assets_pile_chart2_png"/></figure><p>- Appeal to fair use to train on copyright data? </p><p><a href="https://arxiv.org/pdf/2303.15715.pdf">[Henderson+ 2023]</a></p><p>- Might have to license data (e.g., Google with Reddit data) </p><p><a href="https://www.reuters.com/technology/reddit-ai-content-licensing-deal-with-google-sources-say-2024-02-22/">[article]</a></p><p>- Raw data is HTML, PDF, directories (not text), requires processing</p><h2 id="s31">Data processing</h2><p>- Transformation: convert HTML/PDF to text (extract main content)</p><p>- Filtering: keep high quality data, remove harmful content (via classifiers)</p><p>- Deduplication: save compute, avoid memorization; use Bloom filters or MinHash</p><p>- Data mixing: how much to upweight/downweight each source? </p><p><a href="https://arxiv.org/abs/2407.01492">[Liu+ 2024]</a></p><p><a href="https://arxiv.org/abs/2602.12237">[Chen+ 2026]</a></p><p>- Rewriting / synthetic data: use LM to augment real data, more similar to downstream tasks </p><p><a href="https://arxiv.org/abs/2401.16380">[Maini+ 2024]</a></p><p>Types of data:</p><p>- Pretraining data: large and diverse</p><p>- Mid-training data: high quality, including long-context</p><p>- Post-training data: supervised fine-tuning (conversations, agentic traces with tool calling)</p><h2 id="s32">Assignment 4 (data)</h2><p><a href="https://github.com/stanford-cs336/assignment4-data">[GitHub]</a></p><p><a href="https://github.com/stanford-cs336/assignment4-data/blob/spring2025/cs336_spring2025_assignment4_data.pdf">[PDF from Spring 2025]</a></p><p>- Convert Common Crawl HTML to text</p><p>- Train classifiers to filter for quality and harmful content</p><p>- Deduplication using MinHash</p><p>- Leaderboard: minimize perplexity given token budget</p><h3>course_syllabus</h3><h3>alignment</h3><p>So far, we have trained a model on full supervision (predict the next token).</p><p>Now that the model should be reasonable, we can improve it further from **weak supervision**.</p><p>Why weak supervision?  When it is easier to critique than to generate.</p><p>Basic template:</p><p>1. Generate responses from the model.</p><p>2. Score responses with a {human, verifier, LM judge}.</p><p>3. Update the model to prefer better responses.</p><p>Algorithms:</p><p>- Proximal Policy Optimization (PPO) from reinforcement learning </p><p><a href="https://arxiv.org/pdf/1707.06347.pdf">[Schulman+ 2017]</a></p><p><a href="https://arxiv.org/pdf/2203.02155.pdf">[Ouyang+ 2022]</a></p><p>- Direct Policy Optimization (DPO): for preference data, simpler </p><p><a href="https://arxiv.org/pdf/2305.18290.pdf">[Rafailov+ 2023]</a></p><p>- Group Relative Preference Optimization (GRPO): remove value function </p><p><a href="https://arxiv.org/pdf/2402.03300.pdf">[Shao+ 2024]</a></p><p>Challenges:</p><p>- RL algorithms are unstable and hard to tune</p><p>- At scale, this requires a lot of new infrastructure (inference with async rollouts)</p><p>- Constantly trading off systems efficiency and on-policyness</p><h2 id="s33">Assignment 5 (alignment)</h2><p><a href="https://github.com/stanford-cs336/assignment5-alignment">[GitHub]</a></p><p><a href="https://github.com/stanford-cs336/assignment5-alignment/blob/spring2025/cs336_spring2025_assignment5_alignment.pdf">[PDF from Spring 2025]</a></p><p>- Implement Direct Preference Optimization (DPO)</p><p>- Implement Group Relative Preference Optimization (GRPO)</p><h3>course_syllabus</h3><p>Remember it's all about **efficiency**:</p><p>- Resources: data + hardware (compute, memory, communication bandwidth)</p><p>- How do you train the best model given a fixed set of resources?</p><p>Today, we are compute-constrained, so design decisions will reflect squeezing the most out of given hardware.</p><p>- Systems: clearly about efficiency</p><p>- Tokenization: working with raw bytes is elegant, but compute-inefficient with today's model architectures</p><p>- Model architecture: many changes motivated by reducing memory or FLOPs (e.g., sharing KV caches, sliding window attention)</p><p>- Data filtering: avoid wasting precious compute updating on bad / irrelevant data</p><p>- Scaling laws: use less compute on smaller models to do hyperparameter tuning</p><p>Tomorrow, we will become data-constrained...</p><h3>main</h3><h3>tokenization</h3><p>This unit was inspired by Andrej Karpathy's video on tokenization; check it out! </p><p><a href="https://www.youtube.com/watch?v=zduSFxRajkE">[video]</a></p><h3>intro_to_tokenization</h3><p>Raw text is generally represented as Unicode strings.</p><p>A language model places a probability distribution over sequences of tokens (usually represented by integer indices).</p><p>So we need a procedure that *encodes* strings into tokens.</p><p>We also need a procedure that *decodes* tokens back into strings.</p><p>A </p><p>Tokenizer</p><p>is a class that implements the encode and decode methods.</p><h3>tokenization</h3><h3>tokenization_examples</h3><p>To get a feel for how tokenizers work, play with this </p><p><a href="https://tiktokenizer.vercel.app/?encoder=gpt2">[interactive site]</a></p><h2 id="s34">Observations</h2><p>- A word and its preceding space are part of the same token (e.g., " world").</p><p>- A word at the beginning and in the middle are represented differently (e.g., "hello hello").</p><p>- Numbers are tokenized into every few digits.</p><p>Here's the GPT-5 tokenizer from OpenAI (tiktoken) in action.</p><pre>string = "Hello, 🌍! 你好!"  # @inspect string
+{
+ "string": {
+  "type": "str",
+  "contents": "Hello, 🌍! 你好!",
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Check that encode() and decode() roundtrip:</p><pre>indices = tokenizer.encode(string)  # @inspect indices
+{
+ "indices": {
+  "type": "list",
+  "contents": [
+   {
+    "type": "int",
+    "contents": 13225,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 11,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 130321,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 235,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 0,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 220,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 177519,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 0,
+    "dtype": null,
+    "shape": null
+   }
+  ],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>reconstructed_string = tokenizer.decode(indices)  # @inspect reconstructed_string
+{
+ "reconstructed_string": {
+  "type": "str",
+  "contents": "Hello, 🌍! 你好!",
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Compression ratio: number of bytes per token</p><h3>get_compression_ratio</h3><pre>def get_compression_ratio(string: str, indices: list[int]) -&gt; float:  # @inspect string indices
+{
+ "string": {
+  "type": "str",
+  "contents": "Hello, 🌍! 你好!",
+  "dtype": null,
+  "shape": null
+ },
+ "indices": {
+  "type": "list",
+  "contents": [
+   {
+    "type": "int",
+    "contents": 13225,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 11,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 130321,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 235,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 0,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 220,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 177519,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 0,
+    "dtype": null,
+    "shape": null
+   }
+  ],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>num_bytes = len(bytes(string, encoding="utf-8"))  # @inspect num_bytes
+{
+ "num_bytes": {
+  "type": "int",
+  "contents": 20,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>num_tokens = len(indices)                       # @inspect num_tokens
+{
+ "num_tokens": {
+  "type": "int",
+  "contents": 8,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>tokenization_examples</h3><pre>compression_ratio = get_compression_ratio(string, indices)  # @inspect compression_ratio
+{
+ "compression_ratio": {
+  "type": "float",
+  "contents": 2.5,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>The larger the compression ratio, the shorter the sequence (good since attention is quadratic in sequence length).</p><p>One could increase compression ratio by increasing **vocabulary size** (number of possible token values increases), leading to sparsity.</p><pre>vocabulary_size = tokenizer.n_vocab  # @inspect vocabulary_size
+{
+ "vocabulary_size": {
+  "type": "int",
+  "contents": 200019,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Let's take a look at the actual vocabulary: </p><p><a href="https://github.com/stanford-cs336/lectures/blob/main/var/gpt5_tokenizer_vocab.txt">[vocab]</a></p><h3>tokenization</h3><h3>character_tokenizer</h3><p>A Unicode string is a sequence of Unicode characters.</p><p>Each character can be converted into a code point (integer) via `ord`.</p><p>It can be converted back via `chr`.</p><p>Now let's build a `Tokenizer` and make sure it round-trips:</p><pre>string = "Hello, 🌍! 你好!"  # @inspect string
+{
+ "string": {
+  "type": "str",
+  "contents": "Hello, 🌍! 你好!",
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>indices = tokenizer.encode(string)  # call ord @inspect indices @stepover
+{
+ "indices": {
+  "type": "list",
+  "contents": [
+   {
+    "type": "int",
+    "contents": 72,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 101,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 108,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 108,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 111,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 44,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 127757,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 33,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 20320,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 22909,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 33,
+    "dtype": null,
+    "shape": null
+   }
+  ],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>reconstructed_string = tokenizer.decode(indices)  # call chr @inspect reconstructed_string @stepover
+{
+ "reconstructed_string": {
+  "type": "str",
+  "contents": "Hello, 🌍! 你好!",
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>There are approximately 150K Unicode characters. </p><p><a href="https://en.wikipedia.org/wiki/List_of_Unicode_characters">[Wikipedia]</a></p><pre>vocabulary_size = max(indices) + 1  # This is a lower bound @inspect vocabulary_size
+{
+ "vocabulary_size": {
+  "type": "int",
+  "contents": 127758,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Problem 1: this is a very large vocabulary.</p><p>Problem 2: many characters are quite rare (e.g., 🌍), which is inefficient use of the vocabulary.</p><pre>compression_ratio = get_compression_ratio(string, indices)  # @inspect compression_ratio @stepover
+{
+ "compression_ratio": {
+  "type": "float",
+  "contents": 1.5384615384615385,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>This tokenizer is the worst of both worlds (large vocabulary, low compression ratio).</p><h3>tokenization</h3><h3>byte_tokenizer</h3><p>Unicode strings can be represented as a sequence of bytes, which can be represented by integers between 0 and 255.</p><p>The most common Unicode encoding is </p><p><a href="https://en.wikipedia.org/wiki/UTF-8">[UTF-8]</a></p><p>Some Unicode characters are represented by one byte:</p><p>Others take multiple bytes:</p><p>Now let's build a `Tokenizer` and make sure it round-trips:</p><pre>string = "Hello, 🌍! 你好!"  # @inspect string
+{
+ "string": {
+  "type": "str",
+  "contents": "Hello, 🌍! 你好!",
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>indices = tokenizer.encode(string)  # @inspect indices @stepover
+{
+ "indices": {
+  "type": "list",
+  "contents": [
+   {
+    "type": "int",
+    "contents": 72,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 101,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 108,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 108,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 111,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 44,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 240,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 159,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 140,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 141,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 33,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 228,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 189,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 160,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 229,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 165,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 189,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 33,
+    "dtype": null,
+    "shape": null
+   }
+  ],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>reconstructed_string = tokenizer.decode(indices)  # @inspect reconstructed_string @stepover
+{
+ "reconstructed_string": {
+  "type": "str",
+  "contents": "Hello, 🌍! 你好!",
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>The vocabulary is nice and small: a byte can represent 256 values.</p><pre>vocabulary_size = 256  # @inspect vocabulary_size
+{
+ "vocabulary_size": {
+  "type": "int",
+  "contents": 256,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>What about the compression rate?</p><pre>compression_ratio = get_compression_ratio(string, indices)  # @inspect compression_ratio @stepover
+{
+ "compression_ratio": {
+  "type": "float",
+  "contents": 1.0,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>The compression ratio is terrible, which means the sequences will be too long.</p><p>Given that the context length of a Transformer is limited (since attention is quadratic), this is not looking great...</p><h3>tokenization</h3><h3>word_tokenizer</h3><p>Another approach (closer to what was done classically in NLP) is to split strings into words.</p><pre>chunks = regex.findall(r"\w+|.", string)  # @inspect chunks
+{
+ "chunks": {
+  "type": "list",
+  "contents": [
+   {
+    "type": "str",
+    "contents": "I",
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "str",
+    "contents": "'",
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "str",
+    "contents": "ll",
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "str",
+    "contents": " ",
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "str",
+    "contents": "say",
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "str",
+    "contents": " ",
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "str",
+    "contents": "supercalifragilisticexpialidocious",
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "str",
+    "contents": "!",
+    "dtype": null,
+    "shape": null
+   }
+  ],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>This regular expression keeps all alphanumeric characters together (words).</p><p>To turn this into a `Tokenizer`, we need to map these chunks into integers.</p><p>Then, we can build a mapping from each chunk into an integer.</p><p>What's good: each token is meaningful (since humans invented words).</p><pre>compression_ratio = get_compression_ratio(string, chunks)  # @inspect compression_ratio @stepover
+{
+ "compression_ratio": {
+  "type": "float",
+  "contents": 5.5,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Compression ratio is good, but vocabulary size can be huge.</p><p>Moreover:</p><p>- Many words are rare and the model won't learn much about them.</p><p>- This doesn't obviously provide a fixed vocabulary size.</p><p>- New words we haven't seen during training get a special UNK token, which is ugly and can mess up perplexity calculations.</p><h3>tokenization</h3><h3>bpe_tokenizer</h3><h2 id="s35">Byte Pair Encoding (BPE)</h2><p>The BPE algorithm was introduced by Philip Gage in 1994 for data compression. </p><p><a href="http://www.pennelynn.com/Documents/CUJ/HTML/94HTML/19940045.HTM">[article]</a></p><p>It was adapted to NLP for neural machine translation. </p><p><a href="https://arxiv.org/abs/1508.07909">[Sennrich+ 2015]</a></p><p>(Previously, papers had been using word-based tokenization.)</p><p>BPE was then used by GPT-2. </p><p><a href="https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf">[Radford+ 2019]</a></p><p>Basic idea: *train* the tokenizer on raw text to construct a vocabulary tailored to the data.</p><p>Intuition: common sequences of bytes are represented by a single token, rare sequences are represented by many tokens.</p><p>Sketch: start with each byte as a token, and successively merge the most common pair of adjacent tokens.</p><h2 id="s36">Training the tokenizer</h2><pre>string = "the cat in the hat"  # @inspect string
+{
+ "string": {
+  "type": "str",
+  "contents": "the cat in the hat",
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>train_bpe</h3><pre>def train_bpe(string: str, num_merges: int) -&gt; BPETokenizerParams:  # @inspect string, @inspect num_merges
+{
+ "num_merges": {
+  "type": "int",
+  "contents": 3,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>Start with the list of bytes of `string`.</p><pre>indices = list(map(int, string.encode("utf-8")))  # @inspect indices
+{
+ "indices": {
+  "type": "list",
+  "contents": [
+   {
+    "type": "int",
+    "contents": 116,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 104,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 101,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 99,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 97,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 116,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 105,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 110,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 116,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 104,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 101,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 104,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 97,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 116,
+    "dtype": null,
+    "shape": null
+   }
+  ],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>&lt;dictcomp&gt;</h3><h3>train_bpe</h3><pre>counts = count_adjacent_pairs(indices)  # @inspect counts @stepover
+{
+ "counts": {
+  "type": "collections.defaultdict",
+  "contents": {
+   "(116, 104)": {
+    "type": "int",
+    "contents": 2,
+    "dtype": null,
+    "shape": null
+   },
+   "(104, 101)": {
+    "type": "int",
+    "contents": 2,
+    "dtype": null,
+    "shape": null
+   },
+   "(101, 32)": {
+    "type": "int",
+    "contents": 2,
+    "dtype": null,
+    "shape": null
+   },
+   "(32, 99)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(99, 97)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(97, 116)": {
+    "type": "int",
+    "contents": 2,
+    "dtype": null,
+    "shape": null
+   },
+   "(116, 32)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(32, 105)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(105, 110)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(110, 32)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(32, 116)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(32, 104)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(104, 97)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   }
+  },
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>pair = max(counts, key=counts.get)  # @inspect pair
+{
+ "pair": {
+  "type": "tuple",
+  "contents": [
+   {
+    "type": "int",
+    "contents": 116,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 104,
+    "dtype": null,
+    "shape": null
+   }
+  ],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>new_index = 256 + i  # @inspect new_index
+{
+ "new_index": {
+  "type": "int",
+  "contents": 256,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>merges[pair] = new_index  # @inspect merges
+{
+ "merges": {
+  "type": "dict",
+  "contents": {
+   "(116, 104)": {
+    "type": "int",
+    "contents": 256,
+    "dtype": null,
+    "shape": null
+   }
+  },
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>vocab[new_index] = vocab[pair[0]] + vocab[pair[1]]  # @inspect vocab
+{
+ "vocab": {
+  "type": "dict",
+  "contents": {
+   "0": {
+    "type": "bytes",
+    "contents": "b'\\x00'",
+    "dtype": null,
+    "shape": null
+   },
+   "1": {
+    "type": "bytes",
+    "contents": "b'\\x01'",
+    "dtype": null,
+    "shape": null
+   },
+   "2": {
+    "type": "bytes",
+    "contents": "b'\\x02'",
+    "dtype": null,
+    "shape": null
+   },
+   "3": {
+    "type": "bytes",
+    "contents": "b'\\x03'",
+    "dtype": null,
+    "shape": null
+   },
+   "4": {
+    "type": "bytes",
+    "contents": "b'\\x04'",
+    "dtype": null,
+    "shape": null
+   },
+   "5": {
+    "type": "bytes",
+    "contents": "b'\\x05'",
+    "dtype": null,
+    "shape": null
+   },
+   "6": {
+    "type": "bytes",
+    "contents": "b'\\x06'",
+    "dtype": null,
+    "shape": null
+   },
+   "7": {
+    "type": "bytes",
+    "contents": "b'\\x07'",
+    "dtype": null,
+    "shape": null
+   },
+   "8": {
+    "type": "bytes",
+    "contents": "b'\\x08'",
+    "dtype": null,
+    "shape": null
+   },
+   "9": {
+    "type": "bytes",
+    "contents": "b'\\t'",
+    "dtype": null,
+    "shape": null
+   },
+   "10": {
+    "type": "bytes",
+    "contents": "b'\\n'",
+    "dtype": null,
+    "shape": null
+   },
+   "11": {
+    "type": "bytes",
+    "contents": "b'\\x0b'",
+    "dtype": null,
+    "shape": null
+   },
+   "12": {
+    "type": "bytes",
+    "contents": "b'\\x0c'",
+    "dtype": null,
+    "shape": null
+   },
+   "13": {
+    "type": "bytes",
+    "contents": "b'\\r'",
+    "dtype": null,
+    "shape": null
+   },
+   "14": {
+    "type": "bytes",
+    "contents": "b'\\x0e'",
+    "dtype": null,
+    "shape": null
+   },
+   "15": {
+    "type": "bytes",
+    "contents": "b'\\x0f'",
+    "dtype": null,
+    "shape": null
+   },
+   "16": {
+    "type": "bytes",
+    "contents": "b'\\x10'",
+    "dtype": null,
+    "shape": null
+   },
+   "17": {
+    "type": "bytes",
+    "contents": "b'\\x11'",
+    "dtype": null,
+    "shape": null
+   },
+   "18": {
+    "type": "bytes",
+    "contents": "b'\\x12'",
+    "dtype": null,
+    "shape": null
+   },
+   "19": {
+    "type": "bytes",
+    "contents": "b'\\x13'",
+    "dtype": null,
+    "shape": null
+   },
+   "20": {
+    "type": "bytes",
+    "contents": "b'\\x14'",
+    "dtype": null,
+    "shape": null
+   },
+   "21": {
+    "type": "bytes",
+    "contents": "b'\\x15'",
+    "dtype": null,
+    "shape": null
+   },
+   "22": {
+    "type": "bytes",
+    "contents": "b'\\x16'",
+    "dtype": null,
+    "shape": null
+   },
+   "23": {
+    "type": "bytes",
+    "contents": "b'\\x17'",
+    "dtype": null,
+    "shape": null
+   },
+   "24": {
+    "type": "bytes",
+    "contents": "b'\\x18'",
+    "dtype": null,
+    "shape": null
+   },
+   "25": {
+    "type": "bytes",
+    "contents": "b'\\x19'",
+    "dtype": null,
+    "shape": null
+   },
+   "26": {
+    "type": "bytes",
+    "contents": "b'\\x1a'",
+    "dtype": null,
+    "shape": null
+   },
+   "27": {
+    "type": "bytes",
+    "contents": "b'\\x1b'",
+    "dtype": null,
+    "shape": null
+   },
+   "28": {
+    "type": "bytes",
+    "contents": "b'\\x1c'",
+    "dtype": null,
+    "shape": null
+   },
+   "29": {
+    "type": "bytes",
+    "contents": "b'\\x1d'",
+    "dtype": null,
+    "shape": null
+   },
+   "30": {
+    "type": "bytes",
+    "contents": "b'\\x1e'",
+    "dtype": null,
+    "shape": null
+   },
+   "31": {
+    "type": "bytes",
+    "contents": "b'\\x1f'",
+    "dtype": null,
+    "shape": null
+   },
+   "32": {
+    "type": "bytes",
+    "contents": "b' '",
+    "dtype": null,
+    "shape": null
+   },
+   "33": {
+    "type": "bytes",
+    "contents": "b'!'",
+    "dtype": null,
+    "shape": null
+   },
+   "34": {
+    "type": "bytes",
+    "contents": "b'\"'",
+    "dtype": null,
+    "shape": null
+   },
+   "35": {
+    "type": "bytes",
+    "contents": "b'#'",
+    "dtype": null,
+    "shape": null
+   },
+   "36": {
+    "type": "bytes",
+    "contents": "b'$'",
+    "dtype": null,
+    "shape": null
+   },
+   "37": {
+    "type": "bytes",
+    "contents": "b'%'",
+    "dtype": null,
+    "shape": null
+   },
+   "38": {
+    "type": "bytes",
+    "contents": "b'&amp;'",
+    "dtype": null,
+    "shape": null
+   },
+   "39": {
+    "type": "bytes",
+    "contents": "b\"'\"",
+    "dtype": null,
+    "shape": null
+   },
+   "40": {
+    "type": "bytes",
+    "contents": "b'('",
+    "dtype": null,
+    "shape": null
+   },
+   "41": {
+    "type": "bytes",
+    "contents": "b')'",
+    "dtype": null,
+    "shape": null
+   },
+   "42": {
+    "type": "bytes",
+    "contents": "b'*'",
+    "dtype": null,
+    "shape": null
+   },
+   "43": {
+    "type": "bytes",
+    "contents": "b'+'",
+    "dtype": null,
+    "shape": null
+   },
+   "44": {
+    "type": "bytes",
+    "contents": "b','",
+    "dtype": null,
+    "shape": null
+   },
+   "45": {
+    "type": "bytes",
+    "contents": "b'-'",
+    "dtype": null,
+    "shape": null
+   },
+   "46": {
+    "type": "bytes",
+    "contents": "b'.'",
+    "dtype": null,
+    "shape": null
+   },
+   "47": {
+    "type": "bytes",
+    "contents": "b'/'",
+    "dtype": null,
+    "shape": null
+   },
+   "48": {
+    "type": "bytes",
+    "contents": "b'0'",
+    "dtype": null,
+    "shape": null
+   },
+   "49": {
+    "type": "bytes",
+    "contents": "b'1'",
+    "dtype": null,
+    "shape": null
+   },
+   "50": {
+    "type": "bytes",
+    "contents": "b'2'",
+    "dtype": null,
+    "shape": null
+   },
+   "51": {
+    "type": "bytes",
+    "contents": "b'3'",
+    "dtype": null,
+    "shape": null
+   },
+   "52": {
+    "type": "bytes",
+    "contents": "b'4'",
+    "dtype": null,
+    "shape": null
+   },
+   "53": {
+    "type": "bytes",
+    "contents": "b'5'",
+    "dtype": null,
+    "shape": null
+   },
+   "54": {
+    "type": "bytes",
+    "contents": "b'6'",
+    "dtype": null,
+    "shape": null
+   },
+   "55": {
+    "type": "bytes",
+    "contents": "b'7'",
+    "dtype": null,
+    "shape": null
+   },
+   "56": {
+    "type": "bytes",
+    "contents": "b'8'",
+    "dtype": null,
+    "shape": null
+   },
+   "57": {
+    "type": "bytes",
+    "contents": "b'9'",
+    "dtype": null,
+    "shape": null
+   },
+   "58": {
+    "type": "bytes",
+    "contents": "b':'",
+    "dtype": null,
+    "shape": null
+   },
+   "59": {
+    "type": "bytes",
+    "contents": "b';'",
+    "dtype": null,
+    "shape": null
+   },
+   "60": {
+    "type": "bytes",
+    "contents": "b'&lt;'",
+    "dtype": null,
+    "shape": null
+   },
+   "61": {
+    "type": "bytes",
+    "contents": "b'='",
+    "dtype": null,
+    "shape": null
+   },
+   "62": {
+    "type": "bytes",
+    "contents": "b'&gt;'",
+    "dtype": null,
+    "shape": null
+   },
+   "63": {
+    "type": "bytes",
+    "contents": "b'?'",
+    "dtype": null,
+    "shape": null
+   },
+   "64": {
+    "type": "bytes",
+    "contents": "b'@'",
+    "dtype": null,
+    "shape": null
+   },
+   "65": {
+    "type": "bytes",
+    "contents": "b'A'",
+    "dtype": null,
+    "shape": null
+   },
+   "66": {
+    "type": "bytes",
+    "contents": "b'B'",
+    "dtype": null,
+    "shape": null
+   },
+   "67": {
+    "type": "bytes",
+    "contents": "b'C'",
+    "dtype": null,
+    "shape": null
+   },
+   "68": {
+    "type": "bytes",
+    "contents": "b'D'",
+    "dtype": null,
+    "shape": null
+   },
+   "69": {
+    "type": "bytes",
+    "contents": "b'E'",
+    "dtype": null,
+    "shape": null
+   },
+   "70": {
+    "type": "bytes",
+    "contents": "b'F'",
+    "dtype": null,
+    "shape": null
+   },
+   "71": {
+    "type": "bytes",
+    "contents": "b'G'",
+    "dtype": null,
+    "shape": null
+   },
+   "72": {
+    "type": "bytes",
+    "contents": "b'H'",
+    "dtype": null,
+    "shape": null
+   },
+   "73": {
+    "type": "bytes",
+    "contents": "b'I'",
+    "dtype": null,
+    "shape": null
+   },
+   "74": {
+    "type": "bytes",
+    "contents": "b'J'",
+    "dtype": null,
+    "shape": null
+   },
+   "75": {
+    "type": "bytes",
+    "contents": "b'K'",
+    "dtype": null,
+    "shape": null
+   },
+   "76": {
+    "type": "bytes",
+    "contents": "b'L'",
+    "dtype": null,
+    "shape": null
+   },
+   "77": {
+    "type": "bytes",
+    "contents": "b'M'",
+    "dtype": null,
+    "shape": null
+   },
+   "78": {
+    "type": "bytes",
+    "contents": "b'N'",
+    "dtype": null,
+    "shape": null
+   },
+   "79": {
+    "type": "bytes",
+    "contents": "b'O'",
+    "dtype": null,
+    "shape": null
+   },
+   "80": {
+    "type": "bytes",
+    "contents": "b'P'",
+    "dtype": null,
+    "shape": null
+   },
+   "81": {
+    "type": "bytes",
+    "contents": "b'Q'",
+    "dtype": null,
+    "shape": null
+   },
+   "82": {
+    "type": "bytes",
+    "contents": "b'R'",
+    "dtype": null,
+    "shape": null
+   },
+   "83": {
+    "type": "bytes",
+    "contents": "b'S'",
+    "dtype": null,
+    "shape": null
+   },
+   "84": {
+    "type": "bytes",
+    "contents": "b'T'",
+    "dtype": null,
+    "shape": null
+   },
+   "85": {
+    "type": "bytes",
+    "contents": "b'U'",
+    "dtype": null,
+    "shape": null
+   },
+   "86": {
+    "type": "bytes",
+    "contents": "b'V'",
+    "dtype": null,
+    "shape": null
+   },
+   "87": {
+    "type": "bytes",
+    "contents": "b'W'",
+    "dtype": null,
+    "shape": null
+   },
+   "88": {
+    "type": "bytes",
+    "contents": "b'X'",
+    "dtype": null,
+    "shape": null
+   },
+   "89": {
+    "type": "bytes",
+    "contents": "b'Y'",
+    "dtype": null,
+    "shape": null
+   },
+   "90": {
+    "type": "bytes",
+    "contents": "b'Z'",
+    "dtype": null,
+    "shape": null
+   },
+   "91": {
+    "type": "bytes",
+    "contents": "b'['",
+    "dtype": null,
+    "shape": null
+   },
+   "92": {
+    "type": "bytes",
+    "contents": "b'\\\\'",
+    "dtype": null,
+    "shape": null
+   },
+   "93": {
+    "type": "bytes",
+    "contents": "b']'",
+    "dtype": null,
+    "shape": null
+   },
+   "94": {
+    "type": "bytes",
+    "contents": "b'^'",
+    "dtype": null,
+    "shape": null
+   },
+   "95": {
+    "type": "bytes",
+    "contents": "b'_'",
+    "dtype": null,
+    "shape": null
+   },
+   "96": {
+    "type": "bytes",
+    "contents": "b'`'",
+    "dtype": null,
+    "shape": null
+   },
+   "97": {
+    "type": "bytes",
+    "contents": "b'a'",
+    "dtype": null,
+    "shape": null
+   },
+   "98": {
+    "type": "bytes",
+    "contents": "b'b'",
+    "dtype": null,
+    "shape": null
+   },
+   "99": {
+    "type": "bytes",
+    "contents": "b'c'",
+    "dtype": null,
+    "shape": null
+   },
+   "100": {
+    "type": "bytes",
+    "contents": "b'd'",
+    "dtype": null,
+    "shape": null
+   },
+   "101": {
+    "type": "bytes",
+    "contents": "b'e'",
+    "dtype": null,
+    "shape": null
+   },
+   "102": {
+    "type": "bytes",
+    "contents": "b'f'",
+    "dtype": null,
+    "shape": null
+   },
+   "103": {
+    "type": "bytes",
+    "contents": "b'g'",
+    "dtype": null,
+    "shape": null
+   },
+   "104": {
+    "type": "bytes",
+    "contents": "b'h'",
+    "dtype": null,
+    "shape": null
+   },
+   "105": {
+    "type": "bytes",
+    "contents": "b'i'",
+    "dtype": null,
+    "shape": null
+   },
+   "106": {
+    "type": "bytes",
+    "contents": "b'j'",
+    "dtype": null,
+    "shape": null
+   },
+   "107": {
+    "type": "bytes",
+    "contents": "b'k'",
+    "dtype": null,
+    "shape": null
+   },
+   "108": {
+    "type": "bytes",
+    "contents": "b'l'",
+    "dtype": null,
+    "shape": null
+   },
+   "109": {
+    "type": "bytes",
+    "contents": "b'm'",
+    "dtype": null,
+    "shape": null
+   },
+   "110": {
+    "type": "bytes",
+    "contents": "b'n'",
+    "dtype": null,
+    "shape": null
+   },
+   "111": {
+    "type": "bytes",
+    "contents": "b'o'",
+    "dtype": null,
+    "shape": null
+   },
+   "112": {
+    "type": "bytes",
+    "contents": "b'p'",
+    "dtype": null,
+    "shape": null
+   },
+   "113": {
+    "type": "bytes",
+    "contents": "b'q'",
+    "dtype": null,
+    "shape": null
+   },
+   "114": {
+    "type": "bytes",
+    "contents": "b'r'",
+    "dtype": null,
+    "shape": null
+   },
+   "115": {
+    "type": "bytes",
+    "contents": "b's'",
+    "dtype": null,
+    "shape": null
+   },
+   "116": {
+    "type": "bytes",
+    "contents": "b't'",
+    "dtype": null,
+    "shape": null
+   },
+   "117": {
+    "type": "bytes",
+    "contents": "b'u'",
+    "dtype": null,
+    "shape": null
+   },
+   "118": {
+    "type": "bytes",
+    "contents": "b'v'",
+    "dtype": null,
+    "shape": null
+   },
+   "119": {
+    "type": "bytes",
+    "contents": "b'w'",
+    "dtype": null,
+    "shape": null
+   },
+   "120": {
+    "type": "bytes",
+    "contents": "b'x'",
+    "dtype": null,
+    "shape": null
+   },
+   "121": {
+    "type": "bytes",
+    "contents": "b'y'",
+    "dtype": null,
+    "shape": null
+   },
+   "122": {
+    "type": "bytes",
+    "contents": "b'z'",
+    "dtype": null,
+    "shape": null
+   },
+   "123": {
+    "type": "bytes",
+    "contents": "b'{'",
+    "dtype": null,
+    "shape": null
+   },
+   "124": {
+    "type": "bytes",
+    "contents": "b'|'",
+    "dtype": null,
+    "shape": null
+   },
+   "125": {
+    "type": "bytes",
+    "contents": "b'}'",
+    "dtype": null,
+    "shape": null
+   },
+   "126": {
+    "type": "bytes",
+    "contents": "b'~'",
+    "dtype": null,
+    "shape": null
+   },
+   "127": {
+    "type": "bytes",
+    "contents": "b'\\x7f'",
+    "dtype": null,
+    "shape": null
+   },
+   "128": {
+    "type": "bytes",
+    "contents": "b'\\x80'",
+    "dtype": null,
+    "shape": null
+   },
+   "129": {
+    "type": "bytes",
+    "contents": "b'\\x81'",
+    "dtype": null,
+    "shape": null
+   },
+   "130": {
+    "type": "bytes",
+    "contents": "b'\\x82'",
+    "dtype": null,
+    "shape": null
+   },
+   "131": {
+    "type": "bytes",
+    "contents": "b'\\x83'",
+    "dtype": null,
+    "shape": null
+   },
+   "132": {
+    "type": "bytes",
+    "contents": "b'\\x84'",
+    "dtype": null,
+    "shape": null
+   },
+   "133": {
+    "type": "bytes",
+    "contents": "b'\\x85'",
+    "dtype": null,
+    "shape": null
+   },
+   "134": {
+    "type": "bytes",
+    "contents": "b'\\x86'",
+    "dtype": null,
+    "shape": null
+   },
+   "135": {
+    "type": "bytes",
+    "contents": "b'\\x87'",
+    "dtype": null,
+    "shape": null
+   },
+   "136": {
+    "type": "bytes",
+    "contents": "b'\\x88'",
+    "dtype": null,
+    "shape": null
+   },
+   "137": {
+    "type": "bytes",
+    "contents": "b'\\x89'",
+    "dtype": null,
+    "shape": null
+   },
+   "138": {
+    "type": "bytes",
+    "contents": "b'\\x8a'",
+    "dtype": null,
+    "shape": null
+   },
+   "139": {
+    "type": "bytes",
+    "contents": "b'\\x8b'",
+    "dtype": null,
+    "shape": null
+   },
+   "140": {
+    "type": "bytes",
+    "contents": "b'\\x8c'",
+    "dtype": null,
+    "shape": null
+   },
+   "141": {
+    "type": "bytes",
+    "contents": "b'\\x8d'",
+    "dtype": null,
+    "shape": null
+   },
+   "142": {
+    "type": "bytes",
+    "contents": "b'\\x8e'",
+    "dtype": null,
+    "shape": null
+   },
+   "143": {
+    "type": "bytes",
+    "contents": "b'\\x8f'",
+    "dtype": null,
+    "shape": null
+   },
+   "144": {
+    "type": "bytes",
+    "contents": "b'\\x90'",
+    "dtype": null,
+    "shape": null
+   },
+   "145": {
+    "type": "bytes",
+    "contents": "b'\\x91'",
+    "dtype": null,
+    "shape": null
+   },
+   "146": {
+    "type": "bytes",
+    "contents": "b'\\x92'",
+    "dtype": null,
+    "shape": null
+   },
+   "147": {
+    "type": "bytes",
+    "contents": "b'\\x93'",
+    "dtype": null,
+    "shape": null
+   },
+   "148": {
+    "type": "bytes",
+    "contents": "b'\\x94'",
+    "dtype": null,
+    "shape": null
+   },
+   "149": {
+    "type": "bytes",
+    "contents": "b'\\x95'",
+    "dtype": null,
+    "shape": null
+   },
+   "150": {
+    "type": "bytes",
+    "contents": "b'\\x96'",
+    "dtype": null,
+    "shape": null
+   },
+   "151": {
+    "type": "bytes",
+    "contents": "b'\\x97'",
+    "dtype": null,
+    "shape": null
+   },
+   "152": {
+    "type": "bytes",
+    "contents": "b'\\x98'",
+    "dtype": null,
+    "shape": null
+   },
+   "153": {
+    "type": "bytes",
+    "contents": "b'\\x99'",
+    "dtype": null,
+    "shape": null
+   },
+   "154": {
+    "type": "bytes",
+    "contents": "b'\\x9a'",
+    "dtype": null,
+    "shape": null
+   },
+   "155": {
+    "type": "bytes",
+    "contents": "b'\\x9b'",
+    "dtype": null,
+    "shape": null
+   },
+   "156": {
+    "type": "bytes",
+    "contents": "b'\\x9c'",
+    "dtype": null,
+    "shape": null
+   },
+   "157": {
+    "type": "bytes",
+    "contents": "b'\\x9d'",
+    "dtype": null,
+    "shape": null
+   },
+   "158": {
+    "type": "bytes",
+    "contents": "b'\\x9e'",
+    "dtype": null,
+    "shape": null
+   },
+   "159": {
+    "type": "bytes",
+    "contents": "b'\\x9f'",
+    "dtype": null,
+    "shape": null
+   },
+   "160": {
+    "type": "bytes",
+    "contents": "b'\\xa0'",
+    "dtype": null,
+    "shape": null
+   },
+   "161": {
+    "type": "bytes",
+    "contents": "b'\\xa1'",
+    "dtype": null,
+    "shape": null
+   },
+   "162": {
+    "type": "bytes",
+    "contents": "b'\\xa2'",
+    "dtype": null,
+    "shape": null
+   },
+   "163": {
+    "type": "bytes",
+    "contents": "b'\\xa3'",
+    "dtype": null,
+    "shape": null
+   },
+   "164": {
+    "type": "bytes",
+    "contents": "b'\\xa4'",
+    "dtype": null,
+    "shape": null
+   },
+   "165": {
+    "type": "bytes",
+    "contents": "b'\\xa5'",
+    "dtype": null,
+    "shape": null
+   },
+   "166": {
+    "type": "bytes",
+    "contents": "b'\\xa6'",
+    "dtype": null,
+    "shape": null
+   },
+   "167": {
+    "type": "bytes",
+    "contents": "b'\\xa7'",
+    "dtype": null,
+    "shape": null
+   },
+   "168": {
+    "type": "bytes",
+    "contents": "b'\\xa8'",
+    "dtype": null,
+    "shape": null
+   },
+   "169": {
+    "type": "bytes",
+    "contents": "b'\\xa9'",
+    "dtype": null,
+    "shape": null
+   },
+   "170": {
+    "type": "bytes",
+    "contents": "b'\\xaa'",
+    "dtype": null,
+    "shape": null
+   },
+   "171": {
+    "type": "bytes",
+    "contents": "b'\\xab'",
+    "dtype": null,
+    "shape": null
+   },
+   "172": {
+    "type": "bytes",
+    "contents": "b'\\xac'",
+    "dtype": null,
+    "shape": null
+   },
+   "173": {
+    "type": "bytes",
+    "contents": "b'\\xad'",
+    "dtype": null,
+    "shape": null
+   },
+   "174": {
+    "type": "bytes",
+    "contents": "b'\\xae'",
+    "dtype": null,
+    "shape": null
+   },
+   "175": {
+    "type": "bytes",
+    "contents": "b'\\xaf'",
+    "dtype": null,
+    "shape": null
+   },
+   "176": {
+    "type": "bytes",
+    "contents": "b'\\xb0'",
+    "dtype": null,
+    "shape": null
+   },
+   "177": {
+    "type": "bytes",
+    "contents": "b'\\xb1'",
+    "dtype": null,
+    "shape": null
+   },
+   "178": {
+    "type": "bytes",
+    "contents": "b'\\xb2'",
+    "dtype": null,
+    "shape": null
+   },
+   "179": {
+    "type": "bytes",
+    "contents": "b'\\xb3'",
+    "dtype": null,
+    "shape": null
+   },
+   "180": {
+    "type": "bytes",
+    "contents": "b'\\xb4'",
+    "dtype": null,
+    "shape": null
+   },
+   "181": {
+    "type": "bytes",
+    "contents": "b'\\xb5'",
+    "dtype": null,
+    "shape": null
+   },
+   "182": {
+    "type": "bytes",
+    "contents": "b'\\xb6'",
+    "dtype": null,
+    "shape": null
+   },
+   "183": {
+    "type": "bytes",
+    "contents": "b'\\xb7'",
+    "dtype": null,
+    "shape": null
+   },
+   "184": {
+    "type": "bytes",
+    "contents": "b'\\xb8'",
+    "dtype": null,
+    "shape": null
+   },
+   "185": {
+    "type": "bytes",
+    "contents": "b'\\xb9'",
+    "dtype": null,
+    "shape": null
+   },
+   "186": {
+    "type": "bytes",
+    "contents": "b'\\xba'",
+    "dtype": null,
+    "shape": null
+   },
+   "187": {
+    "type": "bytes",
+    "contents": "b'\\xbb'",
+    "dtype": null,
+    "shape": null
+   },
+   "188": {
+    "type": "bytes",
+    "contents": "b'\\xbc'",
+    "dtype": null,
+    "shape": null
+   },
+   "189": {
+    "type": "bytes",
+    "contents": "b'\\xbd'",
+    "dtype": null,
+    "shape": null
+   },
+   "190": {
+    "type": "bytes",
+    "contents": "b'\\xbe'",
+    "dtype": null,
+    "shape": null
+   },
+   "191": {
+    "type": "bytes",
+    "contents": "b'\\xbf'",
+    "dtype": null,
+    "shape": null
+   },
+   "192": {
+    "type": "bytes",
+    "contents": "b'\\xc0'",
+    "dtype": null,
+    "shape": null
+   },
+   "193": {
+    "type": "bytes",
+    "contents": "b'\\xc1'",
+    "dtype": null,
+    "shape": null
+   },
+   "194": {
+    "type": "bytes",
+    "contents": "b'\\xc2'",
+    "dtype": null,
+    "shape": null
+   },
+   "195": {
+    "type": "bytes",
+    "contents": "b'\\xc3'",
+    "dtype": null,
+    "shape": null
+   },
+   "196": {
+    "type": "bytes",
+    "contents": "b'\\xc4'",
+    "dtype": null,
+    "shape": null
+   },
+   "197": {
+    "type": "bytes",
+    "contents": "b'\\xc5'",
+    "dtype": null,
+    "shape": null
+   },
+   "198": {
+    "type": "bytes",
+    "contents": "b'\\xc6'",
+    "dtype": null,
+    "shape": null
+   },
+   "199": {
+    "type": "bytes",
+    "contents": "b'\\xc7'",
+    "dtype": null,
+    "shape": null
+   },
+   "200": {
+    "type": "bytes",
+    "contents": "b'\\xc8'",
+    "dtype": null,
+    "shape": null
+   },
+   "201": {
+    "type": "bytes",
+    "contents": "b'\\xc9'",
+    "dtype": null,
+    "shape": null
+   },
+   "202": {
+    "type": "bytes",
+    "contents": "b'\\xca'",
+    "dtype": null,
+    "shape": null
+   },
+   "203": {
+    "type": "bytes",
+    "contents": "b'\\xcb'",
+    "dtype": null,
+    "shape": null
+   },
+   "204": {
+    "type": "bytes",
+    "contents": "b'\\xcc'",
+    "dtype": null,
+    "shape": null
+   },
+   "205": {
+    "type": "bytes",
+    "contents": "b'\\xcd'",
+    "dtype": null,
+    "shape": null
+   },
+   "206": {
+    "type": "bytes",
+    "contents": "b'\\xce'",
+    "dtype": null,
+    "shape": null
+   },
+   "207": {
+    "type": "bytes",
+    "contents": "b'\\xcf'",
+    "dtype": null,
+    "shape": null
+   },
+   "208": {
+    "type": "bytes",
+    "contents": "b'\\xd0'",
+    "dtype": null,
+    "shape": null
+   },
+   "209": {
+    "type": "bytes",
+    "contents": "b'\\xd1'",
+    "dtype": null,
+    "shape": null
+   },
+   "210": {
+    "type": "bytes",
+    "contents": "b'\\xd2'",
+    "dtype": null,
+    "shape": null
+   },
+   "211": {
+    "type": "bytes",
+    "contents": "b'\\xd3'",
+    "dtype": null,
+    "shape": null
+   },
+   "212": {
+    "type": "bytes",
+    "contents": "b'\\xd4'",
+    "dtype": null,
+    "shape": null
+   },
+   "213": {
+    "type": "bytes",
+    "contents": "b'\\xd5'",
+    "dtype": null,
+    "shape": null
+   },
+   "214": {
+    "type": "bytes",
+    "contents": "b'\\xd6'",
+    "dtype": null,
+    "shape": null
+   },
+   "215": {
+    "type": "bytes",
+    "contents": "b'\\xd7'",
+    "dtype": null,
+    "shape": null
+   },
+   "216": {
+    "type": "bytes",
+    "contents": "b'\\xd8'",
+    "dtype": null,
+    "shape": null
+   },
+   "217": {
+    "type": "bytes",
+    "contents": "b'\\xd9'",
+    "dtype": null,
+    "shape": null
+   },
+   "218": {
+    "type": "bytes",
+    "contents": "b'\\xda'",
+    "dtype": null,
+    "shape": null
+   },
+   "219": {
+    "type": "bytes",
+    "contents": "b'\\xdb'",
+    "dtype": null,
+    "shape": null
+   },
+   "220": {
+    "type": "bytes",
+    "contents": "b'\\xdc'",
+    "dtype": null,
+    "shape": null
+   },
+   "221": {
+    "type": "bytes",
+    "contents": "b'\\xdd'",
+    "dtype": null,
+    "shape": null
+   },
+   "222": {
+    "type": "bytes",
+    "contents": "b'\\xde'",
+    "dtype": null,
+    "shape": null
+   },
+   "223": {
+    "type": "bytes",
+    "contents": "b'\\xdf'",
+    "dtype": null,
+    "shape": null
+   },
+   "224": {
+    "type": "bytes",
+    "contents": "b'\\xe0'",
+    "dtype": null,
+    "shape": null
+   },
+   "225": {
+    "type": "bytes",
+    "contents": "b'\\xe1'",
+    "dtype": null,
+    "shape": null
+   },
+   "226": {
+    "type": "bytes",
+    "contents": "b'\\xe2'",
+    "dtype": null,
+    "shape": null
+   },
+   "227": {
+    "type": "bytes",
+    "contents": "b'\\xe3'",
+    "dtype": null,
+    "shape": null
+   },
+   "228": {
+    "type": "bytes",
+    "contents": "b'\\xe4'",
+    "dtype": null,
+    "shape": null
+   },
+   "229": {
+    "type": "bytes",
+    "contents": "b'\\xe5'",
+    "dtype": null,
+    "shape": null
+   },
+   "230": {
+    "type": "bytes",
+    "contents": "b'\\xe6'",
+    "dtype": null,
+    "shape": null
+   },
+   "231": {
+    "type": "bytes",
+    "contents": "b'\\xe7'",
+    "dtype": null,
+    "shape": null
+   },
+   "232": {
+    "type": "bytes",
+    "contents": "b'\\xe8'",
+    "dtype": null,
+    "shape": null
+   },
+   "233": {
+    "type": "bytes",
+    "contents": "b'\\xe9'",
+    "dtype": null,
+    "shape": null
+   },
+   "234": {
+    "type": "bytes",
+    "contents": "b'\\xea'",
+    "dtype": null,
+    "shape": null
+   },
+   "235": {
+    "type": "bytes",
+    "contents": "b'\\xeb'",
+    "dtype": null,
+    "shape": null
+   },
+   "236": {
+    "type": "bytes",
+    "contents": "b'\\xec'",
+    "dtype": null,
+    "shape": null
+   },
+   "237": {
+    "type": "bytes",
+    "contents": "b'\\xed'",
+    "dtype": null,
+    "shape": null
+   },
+   "238": {
+    "type": "bytes",
+    "contents": "b'\\xee'",
+    "dtype": null,
+    "shape": null
+   },
+   "239": {
+    "type": "bytes",
+    "contents": "b'\\xef'",
+    "dtype": null,
+    "shape": null
+   },
+   "240": {
+    "type": "bytes",
+    "contents": "b'\\xf0'",
+    "dtype": null,
+    "shape": null
+   },
+   "241": {
+    "type": "bytes",
+    "contents": "b'\\xf1'",
+    "dtype": null,
+    "shape": null
+   },
+   "242": {
+    "type": "bytes",
+    "contents": "b'\\xf2'",
+    "dtype": null,
+    "shape": null
+   },
+   "243": {
+    "type": "bytes",
+    "contents": "b'\\xf3'",
+    "dtype": null,
+    "shape": null
+   },
+   "244": {
+    "type": "bytes",
+    "contents": "b'\\xf4'",
+    "dtype": null,
+    "shape": null
+   },
+   "245": {
+    "type": "bytes",
+    "contents": "b'\\xf5'",
+    "dtype": null,
+    "shape": null
+   },
+   "246": {
+    "type": "bytes",
+    "contents": "b'\\xf6'",
+    "dtype": null,
+    "shape": null
+   },
+   "247": {
+    "type": "bytes",
+    "contents": "b'\\xf7'",
+    "dtype": null,
+    "shape": null
+   },
+   "248": {
+    "type": "bytes",
+    "contents": "b'\\xf8'",
+    "dtype": null,
+    "shape": null
+   },
+   "249": {
+    "type": "bytes",
+    "contents": "b'\\xf9'",
+    "dtype": null,
+    "shape": null
+   },
+   "250": {
+    "type": "bytes",
+    "contents": "b'\\xfa'",
+    "dtype": null,
+    "shape": null
+   },
+   "251": {
+    "type": "bytes",
+    "contents": "b'\\xfb'",
+    "dtype": null,
+    "shape": null
+   },
+   "252": {
+    "type": "bytes",
+    "contents": "b'\\xfc'",
+    "dtype": null,
+    "shape": null
+   },
+   "253": {
+    "type": "bytes",
+    "contents": "b'\\xfd'",
+    "dtype": null,
+    "shape": null
+   },
+   "254": {
+    "type": "bytes",
+    "contents": "b'\\xfe'",
+    "dtype": null,
+    "shape": null
+   },
+   "255": {
+    "type": "bytes",
+    "contents": "b'\\xff'",
+    "dtype": null,
+    "shape": null
+   },
+   "256": {
+    "type": "bytes",
+    "contents": "b'th'",
+    "dtype": null,
+    "shape": null
+   }
+  },
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>indices = merge(indices, pair, new_index)  # @inspect indices @stepover
+{
+ "indices": {
+  "type": "list",
+  "contents": [
+   {
+    "type": "int",
+    "contents": 256,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 101,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 99,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 97,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 116,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 105,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 110,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 256,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 101,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 104,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 97,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 116,
+    "dtype": null,
+    "shape": null
+   }
+  ],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>counts = count_adjacent_pairs(indices)  # @inspect counts @stepover
+{
+ "counts": {
+  "type": "collections.defaultdict",
+  "contents": {
+   "(256, 101)": {
+    "type": "int",
+    "contents": 2,
+    "dtype": null,
+    "shape": null
+   },
+   "(101, 32)": {
+    "type": "int",
+    "contents": 2,
+    "dtype": null,
+    "shape": null
+   },
+   "(32, 99)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(99, 97)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(97, 116)": {
+    "type": "int",
+    "contents": 2,
+    "dtype": null,
+    "shape": null
+   },
+   "(116, 32)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(32, 105)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(105, 110)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(110, 32)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(32, 256)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(32, 104)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(104, 97)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   }
+  },
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>pair = max(counts, key=counts.get)  # @inspect pair
+{
+ "pair": {
+  "type": "tuple",
+  "contents": [
+   {
+    "type": "int",
+    "contents": 256,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 101,
+    "dtype": null,
+    "shape": null
+   }
+  ],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>new_index = 256 + i  # @inspect new_index
+{
+ "new_index": {
+  "type": "int",
+  "contents": 257,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>merges[pair] = new_index  # @inspect merges
+{
+ "merges": {
+  "type": "dict",
+  "contents": {
+   "(116, 104)": {
+    "type": "int",
+    "contents": 256,
+    "dtype": null,
+    "shape": null
+   },
+   "(256, 101)": {
+    "type": "int",
+    "contents": 257,
+    "dtype": null,
+    "shape": null
+   }
+  },
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>vocab[new_index] = vocab[pair[0]] + vocab[pair[1]]  # @inspect vocab
+{
+ "vocab": {
+  "type": "dict",
+  "contents": {
+   "0": {
+    "type": "bytes",
+    "contents": "b'\\x00'",
+    "dtype": null,
+    "shape": null
+   },
+   "1": {
+    "type": "bytes",
+    "contents": "b'\\x01'",
+    "dtype": null,
+    "shape": null
+   },
+   "2": {
+    "type": "bytes",
+    "contents": "b'\\x02'",
+    "dtype": null,
+    "shape": null
+   },
+   "3": {
+    "type": "bytes",
+    "contents": "b'\\x03'",
+    "dtype": null,
+    "shape": null
+   },
+   "4": {
+    "type": "bytes",
+    "contents": "b'\\x04'",
+    "dtype": null,
+    "shape": null
+   },
+   "5": {
+    "type": "bytes",
+    "contents": "b'\\x05'",
+    "dtype": null,
+    "shape": null
+   },
+   "6": {
+    "type": "bytes",
+    "contents": "b'\\x06'",
+    "dtype": null,
+    "shape": null
+   },
+   "7": {
+    "type": "bytes",
+    "contents": "b'\\x07'",
+    "dtype": null,
+    "shape": null
+   },
+   "8": {
+    "type": "bytes",
+    "contents": "b'\\x08'",
+    "dtype": null,
+    "shape": null
+   },
+   "9": {
+    "type": "bytes",
+    "contents": "b'\\t'",
+    "dtype": null,
+    "shape": null
+   },
+   "10": {
+    "type": "bytes",
+    "contents": "b'\\n'",
+    "dtype": null,
+    "shape": null
+   },
+   "11": {
+    "type": "bytes",
+    "contents": "b'\\x0b'",
+    "dtype": null,
+    "shape": null
+   },
+   "12": {
+    "type": "bytes",
+    "contents": "b'\\x0c'",
+    "dtype": null,
+    "shape": null
+   },
+   "13": {
+    "type": "bytes",
+    "contents": "b'\\r'",
+    "dtype": null,
+    "shape": null
+   },
+   "14": {
+    "type": "bytes",
+    "contents": "b'\\x0e'",
+    "dtype": null,
+    "shape": null
+   },
+   "15": {
+    "type": "bytes",
+    "contents": "b'\\x0f'",
+    "dtype": null,
+    "shape": null
+   },
+   "16": {
+    "type": "bytes",
+    "contents": "b'\\x10'",
+    "dtype": null,
+    "shape": null
+   },
+   "17": {
+    "type": "bytes",
+    "contents": "b'\\x11'",
+    "dtype": null,
+    "shape": null
+   },
+   "18": {
+    "type": "bytes",
+    "contents": "b'\\x12'",
+    "dtype": null,
+    "shape": null
+   },
+   "19": {
+    "type": "bytes",
+    "contents": "b'\\x13'",
+    "dtype": null,
+    "shape": null
+   },
+   "20": {
+    "type": "bytes",
+    "contents": "b'\\x14'",
+    "dtype": null,
+    "shape": null
+   },
+   "21": {
+    "type": "bytes",
+    "contents": "b'\\x15'",
+    "dtype": null,
+    "shape": null
+   },
+   "22": {
+    "type": "bytes",
+    "contents": "b'\\x16'",
+    "dtype": null,
+    "shape": null
+   },
+   "23": {
+    "type": "bytes",
+    "contents": "b'\\x17'",
+    "dtype": null,
+    "shape": null
+   },
+   "24": {
+    "type": "bytes",
+    "contents": "b'\\x18'",
+    "dtype": null,
+    "shape": null
+   },
+   "25": {
+    "type": "bytes",
+    "contents": "b'\\x19'",
+    "dtype": null,
+    "shape": null
+   },
+   "26": {
+    "type": "bytes",
+    "contents": "b'\\x1a'",
+    "dtype": null,
+    "shape": null
+   },
+   "27": {
+    "type": "bytes",
+    "contents": "b'\\x1b'",
+    "dtype": null,
+    "shape": null
+   },
+   "28": {
+    "type": "bytes",
+    "contents": "b'\\x1c'",
+    "dtype": null,
+    "shape": null
+   },
+   "29": {
+    "type": "bytes",
+    "contents": "b'\\x1d'",
+    "dtype": null,
+    "shape": null
+   },
+   "30": {
+    "type": "bytes",
+    "contents": "b'\\x1e'",
+    "dtype": null,
+    "shape": null
+   },
+   "31": {
+    "type": "bytes",
+    "contents": "b'\\x1f'",
+    "dtype": null,
+    "shape": null
+   },
+   "32": {
+    "type": "bytes",
+    "contents": "b' '",
+    "dtype": null,
+    "shape": null
+   },
+   "33": {
+    "type": "bytes",
+    "contents": "b'!'",
+    "dtype": null,
+    "shape": null
+   },
+   "34": {
+    "type": "bytes",
+    "contents": "b'\"'",
+    "dtype": null,
+    "shape": null
+   },
+   "35": {
+    "type": "bytes",
+    "contents": "b'#'",
+    "dtype": null,
+    "shape": null
+   },
+   "36": {
+    "type": "bytes",
+    "contents": "b'$'",
+    "dtype": null,
+    "shape": null
+   },
+   "37": {
+    "type": "bytes",
+    "contents": "b'%'",
+    "dtype": null,
+    "shape": null
+   },
+   "38": {
+    "type": "bytes",
+    "contents": "b'&amp;'",
+    "dtype": null,
+    "shape": null
+   },
+   "39": {
+    "type": "bytes",
+    "contents": "b\"'\"",
+    "dtype": null,
+    "shape": null
+   },
+   "40": {
+    "type": "bytes",
+    "contents": "b'('",
+    "dtype": null,
+    "shape": null
+   },
+   "41": {
+    "type": "bytes",
+    "contents": "b')'",
+    "dtype": null,
+    "shape": null
+   },
+   "42": {
+    "type": "bytes",
+    "contents": "b'*'",
+    "dtype": null,
+    "shape": null
+   },
+   "43": {
+    "type": "bytes",
+    "contents": "b'+'",
+    "dtype": null,
+    "shape": null
+   },
+   "44": {
+    "type": "bytes",
+    "contents": "b','",
+    "dtype": null,
+    "shape": null
+   },
+   "45": {
+    "type": "bytes",
+    "contents": "b'-'",
+    "dtype": null,
+    "shape": null
+   },
+   "46": {
+    "type": "bytes",
+    "contents": "b'.'",
+    "dtype": null,
+    "shape": null
+   },
+   "47": {
+    "type": "bytes",
+    "contents": "b'/'",
+    "dtype": null,
+    "shape": null
+   },
+   "48": {
+    "type": "bytes",
+    "contents": "b'0'",
+    "dtype": null,
+    "shape": null
+   },
+   "49": {
+    "type": "bytes",
+    "contents": "b'1'",
+    "dtype": null,
+    "shape": null
+   },
+   "50": {
+    "type": "bytes",
+    "contents": "b'2'",
+    "dtype": null,
+    "shape": null
+   },
+   "51": {
+    "type": "bytes",
+    "contents": "b'3'",
+    "dtype": null,
+    "shape": null
+   },
+   "52": {
+    "type": "bytes",
+    "contents": "b'4'",
+    "dtype": null,
+    "shape": null
+   },
+   "53": {
+    "type": "bytes",
+    "contents": "b'5'",
+    "dtype": null,
+    "shape": null
+   },
+   "54": {
+    "type": "bytes",
+    "contents": "b'6'",
+    "dtype": null,
+    "shape": null
+   },
+   "55": {
+    "type": "bytes",
+    "contents": "b'7'",
+    "dtype": null,
+    "shape": null
+   },
+   "56": {
+    "type": "bytes",
+    "contents": "b'8'",
+    "dtype": null,
+    "shape": null
+   },
+   "57": {
+    "type": "bytes",
+    "contents": "b'9'",
+    "dtype": null,
+    "shape": null
+   },
+   "58": {
+    "type": "bytes",
+    "contents": "b':'",
+    "dtype": null,
+    "shape": null
+   },
+   "59": {
+    "type": "bytes",
+    "contents": "b';'",
+    "dtype": null,
+    "shape": null
+   },
+   "60": {
+    "type": "bytes",
+    "contents": "b'&lt;'",
+    "dtype": null,
+    "shape": null
+   },
+   "61": {
+    "type": "bytes",
+    "contents": "b'='",
+    "dtype": null,
+    "shape": null
+   },
+   "62": {
+    "type": "bytes",
+    "contents": "b'&gt;'",
+    "dtype": null,
+    "shape": null
+   },
+   "63": {
+    "type": "bytes",
+    "contents": "b'?'",
+    "dtype": null,
+    "shape": null
+   },
+   "64": {
+    "type": "bytes",
+    "contents": "b'@'",
+    "dtype": null,
+    "shape": null
+   },
+   "65": {
+    "type": "bytes",
+    "contents": "b'A'",
+    "dtype": null,
+    "shape": null
+   },
+   "66": {
+    "type": "bytes",
+    "contents": "b'B'",
+    "dtype": null,
+    "shape": null
+   },
+   "67": {
+    "type": "bytes",
+    "contents": "b'C'",
+    "dtype": null,
+    "shape": null
+   },
+   "68": {
+    "type": "bytes",
+    "contents": "b'D'",
+    "dtype": null,
+    "shape": null
+   },
+   "69": {
+    "type": "bytes",
+    "contents": "b'E'",
+    "dtype": null,
+    "shape": null
+   },
+   "70": {
+    "type": "bytes",
+    "contents": "b'F'",
+    "dtype": null,
+    "shape": null
+   },
+   "71": {
+    "type": "bytes",
+    "contents": "b'G'",
+    "dtype": null,
+    "shape": null
+   },
+   "72": {
+    "type": "bytes",
+    "contents": "b'H'",
+    "dtype": null,
+    "shape": null
+   },
+   "73": {
+    "type": "bytes",
+    "contents": "b'I'",
+    "dtype": null,
+    "shape": null
+   },
+   "74": {
+    "type": "bytes",
+    "contents": "b'J'",
+    "dtype": null,
+    "shape": null
+   },
+   "75": {
+    "type": "bytes",
+    "contents": "b'K'",
+    "dtype": null,
+    "shape": null
+   },
+   "76": {
+    "type": "bytes",
+    "contents": "b'L'",
+    "dtype": null,
+    "shape": null
+   },
+   "77": {
+    "type": "bytes",
+    "contents": "b'M'",
+    "dtype": null,
+    "shape": null
+   },
+   "78": {
+    "type": "bytes",
+    "contents": "b'N'",
+    "dtype": null,
+    "shape": null
+   },
+   "79": {
+    "type": "bytes",
+    "contents": "b'O'",
+    "dtype": null,
+    "shape": null
+   },
+   "80": {
+    "type": "bytes",
+    "contents": "b'P'",
+    "dtype": null,
+    "shape": null
+   },
+   "81": {
+    "type": "bytes",
+    "contents": "b'Q'",
+    "dtype": null,
+    "shape": null
+   },
+   "82": {
+    "type": "bytes",
+    "contents": "b'R'",
+    "dtype": null,
+    "shape": null
+   },
+   "83": {
+    "type": "bytes",
+    "contents": "b'S'",
+    "dtype": null,
+    "shape": null
+   },
+   "84": {
+    "type": "bytes",
+    "contents": "b'T'",
+    "dtype": null,
+    "shape": null
+   },
+   "85": {
+    "type": "bytes",
+    "contents": "b'U'",
+    "dtype": null,
+    "shape": null
+   },
+   "86": {
+    "type": "bytes",
+    "contents": "b'V'",
+    "dtype": null,
+    "shape": null
+   },
+   "87": {
+    "type": "bytes",
+    "contents": "b'W'",
+    "dtype": null,
+    "shape": null
+   },
+   "88": {
+    "type": "bytes",
+    "contents": "b'X'",
+    "dtype": null,
+    "shape": null
+   },
+   "89": {
+    "type": "bytes",
+    "contents": "b'Y'",
+    "dtype": null,
+    "shape": null
+   },
+   "90": {
+    "type": "bytes",
+    "contents": "b'Z'",
+    "dtype": null,
+    "shape": null
+   },
+   "91": {
+    "type": "bytes",
+    "contents": "b'['",
+    "dtype": null,
+    "shape": null
+   },
+   "92": {
+    "type": "bytes",
+    "contents": "b'\\\\'",
+    "dtype": null,
+    "shape": null
+   },
+   "93": {
+    "type": "bytes",
+    "contents": "b']'",
+    "dtype": null,
+    "shape": null
+   },
+   "94": {
+    "type": "bytes",
+    "contents": "b'^'",
+    "dtype": null,
+    "shape": null
+   },
+   "95": {
+    "type": "bytes",
+    "contents": "b'_'",
+    "dtype": null,
+    "shape": null
+   },
+   "96": {
+    "type": "bytes",
+    "contents": "b'`'",
+    "dtype": null,
+    "shape": null
+   },
+   "97": {
+    "type": "bytes",
+    "contents": "b'a'",
+    "dtype": null,
+    "shape": null
+   },
+   "98": {
+    "type": "bytes",
+    "contents": "b'b'",
+    "dtype": null,
+    "shape": null
+   },
+   "99": {
+    "type": "bytes",
+    "contents": "b'c'",
+    "dtype": null,
+    "shape": null
+   },
+   "100": {
+    "type": "bytes",
+    "contents": "b'd'",
+    "dtype": null,
+    "shape": null
+   },
+   "101": {
+    "type": "bytes",
+    "contents": "b'e'",
+    "dtype": null,
+    "shape": null
+   },
+   "102": {
+    "type": "bytes",
+    "contents": "b'f'",
+    "dtype": null,
+    "shape": null
+   },
+   "103": {
+    "type": "bytes",
+    "contents": "b'g'",
+    "dtype": null,
+    "shape": null
+   },
+   "104": {
+    "type": "bytes",
+    "contents": "b'h'",
+    "dtype": null,
+    "shape": null
+   },
+   "105": {
+    "type": "bytes",
+    "contents": "b'i'",
+    "dtype": null,
+    "shape": null
+   },
+   "106": {
+    "type": "bytes",
+    "contents": "b'j'",
+    "dtype": null,
+    "shape": null
+   },
+   "107": {
+    "type": "bytes",
+    "contents": "b'k'",
+    "dtype": null,
+    "shape": null
+   },
+   "108": {
+    "type": "bytes",
+    "contents": "b'l'",
+    "dtype": null,
+    "shape": null
+   },
+   "109": {
+    "type": "bytes",
+    "contents": "b'm'",
+    "dtype": null,
+    "shape": null
+   },
+   "110": {
+    "type": "bytes",
+    "contents": "b'n'",
+    "dtype": null,
+    "shape": null
+   },
+   "111": {
+    "type": "bytes",
+    "contents": "b'o'",
+    "dtype": null,
+    "shape": null
+   },
+   "112": {
+    "type": "bytes",
+    "contents": "b'p'",
+    "dtype": null,
+    "shape": null
+   },
+   "113": {
+    "type": "bytes",
+    "contents": "b'q'",
+    "dtype": null,
+    "shape": null
+   },
+   "114": {
+    "type": "bytes",
+    "contents": "b'r'",
+    "dtype": null,
+    "shape": null
+   },
+   "115": {
+    "type": "bytes",
+    "contents": "b's'",
+    "dtype": null,
+    "shape": null
+   },
+   "116": {
+    "type": "bytes",
+    "contents": "b't'",
+    "dtype": null,
+    "shape": null
+   },
+   "117": {
+    "type": "bytes",
+    "contents": "b'u'",
+    "dtype": null,
+    "shape": null
+   },
+   "118": {
+    "type": "bytes",
+    "contents": "b'v'",
+    "dtype": null,
+    "shape": null
+   },
+   "119": {
+    "type": "bytes",
+    "contents": "b'w'",
+    "dtype": null,
+    "shape": null
+   },
+   "120": {
+    "type": "bytes",
+    "contents": "b'x'",
+    "dtype": null,
+    "shape": null
+   },
+   "121": {
+    "type": "bytes",
+    "contents": "b'y'",
+    "dtype": null,
+    "shape": null
+   },
+   "122": {
+    "type": "bytes",
+    "contents": "b'z'",
+    "dtype": null,
+    "shape": null
+   },
+   "123": {
+    "type": "bytes",
+    "contents": "b'{'",
+    "dtype": null,
+    "shape": null
+   },
+   "124": {
+    "type": "bytes",
+    "contents": "b'|'",
+    "dtype": null,
+    "shape": null
+   },
+   "125": {
+    "type": "bytes",
+    "contents": "b'}'",
+    "dtype": null,
+    "shape": null
+   },
+   "126": {
+    "type": "bytes",
+    "contents": "b'~'",
+    "dtype": null,
+    "shape": null
+   },
+   "127": {
+    "type": "bytes",
+    "contents": "b'\\x7f'",
+    "dtype": null,
+    "shape": null
+   },
+   "128": {
+    "type": "bytes",
+    "contents": "b'\\x80'",
+    "dtype": null,
+    "shape": null
+   },
+   "129": {
+    "type": "bytes",
+    "contents": "b'\\x81'",
+    "dtype": null,
+    "shape": null
+   },
+   "130": {
+    "type": "bytes",
+    "contents": "b'\\x82'",
+    "dtype": null,
+    "shape": null
+   },
+   "131": {
+    "type": "bytes",
+    "contents": "b'\\x83'",
+    "dtype": null,
+    "shape": null
+   },
+   "132": {
+    "type": "bytes",
+    "contents": "b'\\x84'",
+    "dtype": null,
+    "shape": null
+   },
+   "133": {
+    "type": "bytes",
+    "contents": "b'\\x85'",
+    "dtype": null,
+    "shape": null
+   },
+   "134": {
+    "type": "bytes",
+    "contents": "b'\\x86'",
+    "dtype": null,
+    "shape": null
+   },
+   "135": {
+    "type": "bytes",
+    "contents": "b'\\x87'",
+    "dtype": null,
+    "shape": null
+   },
+   "136": {
+    "type": "bytes",
+    "contents": "b'\\x88'",
+    "dtype": null,
+    "shape": null
+   },
+   "137": {
+    "type": "bytes",
+    "contents": "b'\\x89'",
+    "dtype": null,
+    "shape": null
+   },
+   "138": {
+    "type": "bytes",
+    "contents": "b'\\x8a'",
+    "dtype": null,
+    "shape": null
+   },
+   "139": {
+    "type": "bytes",
+    "contents": "b'\\x8b'",
+    "dtype": null,
+    "shape": null
+   },
+   "140": {
+    "type": "bytes",
+    "contents": "b'\\x8c'",
+    "dtype": null,
+    "shape": null
+   },
+   "141": {
+    "type": "bytes",
+    "contents": "b'\\x8d'",
+    "dtype": null,
+    "shape": null
+   },
+   "142": {
+    "type": "bytes",
+    "contents": "b'\\x8e'",
+    "dtype": null,
+    "shape": null
+   },
+   "143": {
+    "type": "bytes",
+    "contents": "b'\\x8f'",
+    "dtype": null,
+    "shape": null
+   },
+   "144": {
+    "type": "bytes",
+    "contents": "b'\\x90'",
+    "dtype": null,
+    "shape": null
+   },
+   "145": {
+    "type": "bytes",
+    "contents": "b'\\x91'",
+    "dtype": null,
+    "shape": null
+   },
+   "146": {
+    "type": "bytes",
+    "contents": "b'\\x92'",
+    "dtype": null,
+    "shape": null
+   },
+   "147": {
+    "type": "bytes",
+    "contents": "b'\\x93'",
+    "dtype": null,
+    "shape": null
+   },
+   "148": {
+    "type": "bytes",
+    "contents": "b'\\x94'",
+    "dtype": null,
+    "shape": null
+   },
+   "149": {
+    "type": "bytes",
+    "contents": "b'\\x95'",
+    "dtype": null,
+    "shape": null
+   },
+   "150": {
+    "type": "bytes",
+    "contents": "b'\\x96'",
+    "dtype": null,
+    "shape": null
+   },
+   "151": {
+    "type": "bytes",
+    "contents": "b'\\x97'",
+    "dtype": null,
+    "shape": null
+   },
+   "152": {
+    "type": "bytes",
+    "contents": "b'\\x98'",
+    "dtype": null,
+    "shape": null
+   },
+   "153": {
+    "type": "bytes",
+    "contents": "b'\\x99'",
+    "dtype": null,
+    "shape": null
+   },
+   "154": {
+    "type": "bytes",
+    "contents": "b'\\x9a'",
+    "dtype": null,
+    "shape": null
+   },
+   "155": {
+    "type": "bytes",
+    "contents": "b'\\x9b'",
+    "dtype": null,
+    "shape": null
+   },
+   "156": {
+    "type": "bytes",
+    "contents": "b'\\x9c'",
+    "dtype": null,
+    "shape": null
+   },
+   "157": {
+    "type": "bytes",
+    "contents": "b'\\x9d'",
+    "dtype": null,
+    "shape": null
+   },
+   "158": {
+    "type": "bytes",
+    "contents": "b'\\x9e'",
+    "dtype": null,
+    "shape": null
+   },
+   "159": {
+    "type": "bytes",
+    "contents": "b'\\x9f'",
+    "dtype": null,
+    "shape": null
+   },
+   "160": {
+    "type": "bytes",
+    "contents": "b'\\xa0'",
+    "dtype": null,
+    "shape": null
+   },
+   "161": {
+    "type": "bytes",
+    "contents": "b'\\xa1'",
+    "dtype": null,
+    "shape": null
+   },
+   "162": {
+    "type": "bytes",
+    "contents": "b'\\xa2'",
+    "dtype": null,
+    "shape": null
+   },
+   "163": {
+    "type": "bytes",
+    "contents": "b'\\xa3'",
+    "dtype": null,
+    "shape": null
+   },
+   "164": {
+    "type": "bytes",
+    "contents": "b'\\xa4'",
+    "dtype": null,
+    "shape": null
+   },
+   "165": {
+    "type": "bytes",
+    "contents": "b'\\xa5'",
+    "dtype": null,
+    "shape": null
+   },
+   "166": {
+    "type": "bytes",
+    "contents": "b'\\xa6'",
+    "dtype": null,
+    "shape": null
+   },
+   "167": {
+    "type": "bytes",
+    "contents": "b'\\xa7'",
+    "dtype": null,
+    "shape": null
+   },
+   "168": {
+    "type": "bytes",
+    "contents": "b'\\xa8'",
+    "dtype": null,
+    "shape": null
+   },
+   "169": {
+    "type": "bytes",
+    "contents": "b'\\xa9'",
+    "dtype": null,
+    "shape": null
+   },
+   "170": {
+    "type": "bytes",
+    "contents": "b'\\xaa'",
+    "dtype": null,
+    "shape": null
+   },
+   "171": {
+    "type": "bytes",
+    "contents": "b'\\xab'",
+    "dtype": null,
+    "shape": null
+   },
+   "172": {
+    "type": "bytes",
+    "contents": "b'\\xac'",
+    "dtype": null,
+    "shape": null
+   },
+   "173": {
+    "type": "bytes",
+    "contents": "b'\\xad'",
+    "dtype": null,
+    "shape": null
+   },
+   "174": {
+    "type": "bytes",
+    "contents": "b'\\xae'",
+    "dtype": null,
+    "shape": null
+   },
+   "175": {
+    "type": "bytes",
+    "contents": "b'\\xaf'",
+    "dtype": null,
+    "shape": null
+   },
+   "176": {
+    "type": "bytes",
+    "contents": "b'\\xb0'",
+    "dtype": null,
+    "shape": null
+   },
+   "177": {
+    "type": "bytes",
+    "contents": "b'\\xb1'",
+    "dtype": null,
+    "shape": null
+   },
+   "178": {
+    "type": "bytes",
+    "contents": "b'\\xb2'",
+    "dtype": null,
+    "shape": null
+   },
+   "179": {
+    "type": "bytes",
+    "contents": "b'\\xb3'",
+    "dtype": null,
+    "shape": null
+   },
+   "180": {
+    "type": "bytes",
+    "contents": "b'\\xb4'",
+    "dtype": null,
+    "shape": null
+   },
+   "181": {
+    "type": "bytes",
+    "contents": "b'\\xb5'",
+    "dtype": null,
+    "shape": null
+   },
+   "182": {
+    "type": "bytes",
+    "contents": "b'\\xb6'",
+    "dtype": null,
+    "shape": null
+   },
+   "183": {
+    "type": "bytes",
+    "contents": "b'\\xb7'",
+    "dtype": null,
+    "shape": null
+   },
+   "184": {
+    "type": "bytes",
+    "contents": "b'\\xb8'",
+    "dtype": null,
+    "shape": null
+   },
+   "185": {
+    "type": "bytes",
+    "contents": "b'\\xb9'",
+    "dtype": null,
+    "shape": null
+   },
+   "186": {
+    "type": "bytes",
+    "contents": "b'\\xba'",
+    "dtype": null,
+    "shape": null
+   },
+   "187": {
+    "type": "bytes",
+    "contents": "b'\\xbb'",
+    "dtype": null,
+    "shape": null
+   },
+   "188": {
+    "type": "bytes",
+    "contents": "b'\\xbc'",
+    "dtype": null,
+    "shape": null
+   },
+   "189": {
+    "type": "bytes",
+    "contents": "b'\\xbd'",
+    "dtype": null,
+    "shape": null
+   },
+   "190": {
+    "type": "bytes",
+    "contents": "b'\\xbe'",
+    "dtype": null,
+    "shape": null
+   },
+   "191": {
+    "type": "bytes",
+    "contents": "b'\\xbf'",
+    "dtype": null,
+    "shape": null
+   },
+   "192": {
+    "type": "bytes",
+    "contents": "b'\\xc0'",
+    "dtype": null,
+    "shape": null
+   },
+   "193": {
+    "type": "bytes",
+    "contents": "b'\\xc1'",
+    "dtype": null,
+    "shape": null
+   },
+   "194": {
+    "type": "bytes",
+    "contents": "b'\\xc2'",
+    "dtype": null,
+    "shape": null
+   },
+   "195": {
+    "type": "bytes",
+    "contents": "b'\\xc3'",
+    "dtype": null,
+    "shape": null
+   },
+   "196": {
+    "type": "bytes",
+    "contents": "b'\\xc4'",
+    "dtype": null,
+    "shape": null
+   },
+   "197": {
+    "type": "bytes",
+    "contents": "b'\\xc5'",
+    "dtype": null,
+    "shape": null
+   },
+   "198": {
+    "type": "bytes",
+    "contents": "b'\\xc6'",
+    "dtype": null,
+    "shape": null
+   },
+   "199": {
+    "type": "bytes",
+    "contents": "b'\\xc7'",
+    "dtype": null,
+    "shape": null
+   },
+   "200": {
+    "type": "bytes",
+    "contents": "b'\\xc8'",
+    "dtype": null,
+    "shape": null
+   },
+   "201": {
+    "type": "bytes",
+    "contents": "b'\\xc9'",
+    "dtype": null,
+    "shape": null
+   },
+   "202": {
+    "type": "bytes",
+    "contents": "b'\\xca'",
+    "dtype": null,
+    "shape": null
+   },
+   "203": {
+    "type": "bytes",
+    "contents": "b'\\xcb'",
+    "dtype": null,
+    "shape": null
+   },
+   "204": {
+    "type": "bytes",
+    "contents": "b'\\xcc'",
+    "dtype": null,
+    "shape": null
+   },
+   "205": {
+    "type": "bytes",
+    "contents": "b'\\xcd'",
+    "dtype": null,
+    "shape": null
+   },
+   "206": {
+    "type": "bytes",
+    "contents": "b'\\xce'",
+    "dtype": null,
+    "shape": null
+   },
+   "207": {
+    "type": "bytes",
+    "contents": "b'\\xcf'",
+    "dtype": null,
+    "shape": null
+   },
+   "208": {
+    "type": "bytes",
+    "contents": "b'\\xd0'",
+    "dtype": null,
+    "shape": null
+   },
+   "209": {
+    "type": "bytes",
+    "contents": "b'\\xd1'",
+    "dtype": null,
+    "shape": null
+   },
+   "210": {
+    "type": "bytes",
+    "contents": "b'\\xd2'",
+    "dtype": null,
+    "shape": null
+   },
+   "211": {
+    "type": "bytes",
+    "contents": "b'\\xd3'",
+    "dtype": null,
+    "shape": null
+   },
+   "212": {
+    "type": "bytes",
+    "contents": "b'\\xd4'",
+    "dtype": null,
+    "shape": null
+   },
+   "213": {
+    "type": "bytes",
+    "contents": "b'\\xd5'",
+    "dtype": null,
+    "shape": null
+   },
+   "214": {
+    "type": "bytes",
+    "contents": "b'\\xd6'",
+    "dtype": null,
+    "shape": null
+   },
+   "215": {
+    "type": "bytes",
+    "contents": "b'\\xd7'",
+    "dtype": null,
+    "shape": null
+   },
+   "216": {
+    "type": "bytes",
+    "contents": "b'\\xd8'",
+    "dtype": null,
+    "shape": null
+   },
+   "217": {
+    "type": "bytes",
+    "contents": "b'\\xd9'",
+    "dtype": null,
+    "shape": null
+   },
+   "218": {
+    "type": "bytes",
+    "contents": "b'\\xda'",
+    "dtype": null,
+    "shape": null
+   },
+   "219": {
+    "type": "bytes",
+    "contents": "b'\\xdb'",
+    "dtype": null,
+    "shape": null
+   },
+   "220": {
+    "type": "bytes",
+    "contents": "b'\\xdc'",
+    "dtype": null,
+    "shape": null
+   },
+   "221": {
+    "type": "bytes",
+    "contents": "b'\\xdd'",
+    "dtype": null,
+    "shape": null
+   },
+   "222": {
+    "type": "bytes",
+    "contents": "b'\\xde'",
+    "dtype": null,
+    "shape": null
+   },
+   "223": {
+    "type": "bytes",
+    "contents": "b'\\xdf'",
+    "dtype": null,
+    "shape": null
+   },
+   "224": {
+    "type": "bytes",
+    "contents": "b'\\xe0'",
+    "dtype": null,
+    "shape": null
+   },
+   "225": {
+    "type": "bytes",
+    "contents": "b'\\xe1'",
+    "dtype": null,
+    "shape": null
+   },
+   "226": {
+    "type": "bytes",
+    "contents": "b'\\xe2'",
+    "dtype": null,
+    "shape": null
+   },
+   "227": {
+    "type": "bytes",
+    "contents": "b'\\xe3'",
+    "dtype": null,
+    "shape": null
+   },
+   "228": {
+    "type": "bytes",
+    "contents": "b'\\xe4'",
+    "dtype": null,
+    "shape": null
+   },
+   "229": {
+    "type": "bytes",
+    "contents": "b'\\xe5'",
+    "dtype": null,
+    "shape": null
+   },
+   "230": {
+    "type": "bytes",
+    "contents": "b'\\xe6'",
+    "dtype": null,
+    "shape": null
+   },
+   "231": {
+    "type": "bytes",
+    "contents": "b'\\xe7'",
+    "dtype": null,
+    "shape": null
+   },
+   "232": {
+    "type": "bytes",
+    "contents": "b'\\xe8'",
+    "dtype": null,
+    "shape": null
+   },
+   "233": {
+    "type": "bytes",
+    "contents": "b'\\xe9'",
+    "dtype": null,
+    "shape": null
+   },
+   "234": {
+    "type": "bytes",
+    "contents": "b'\\xea'",
+    "dtype": null,
+    "shape": null
+   },
+   "235": {
+    "type": "bytes",
+    "contents": "b'\\xeb'",
+    "dtype": null,
+    "shape": null
+   },
+   "236": {
+    "type": "bytes",
+    "contents": "b'\\xec'",
+    "dtype": null,
+    "shape": null
+   },
+   "237": {
+    "type": "bytes",
+    "contents": "b'\\xed'",
+    "dtype": null,
+    "shape": null
+   },
+   "238": {
+    "type": "bytes",
+    "contents": "b'\\xee'",
+    "dtype": null,
+    "shape": null
+   },
+   "239": {
+    "type": "bytes",
+    "contents": "b'\\xef'",
+    "dtype": null,
+    "shape": null
+   },
+   "240": {
+    "type": "bytes",
+    "contents": "b'\\xf0'",
+    "dtype": null,
+    "shape": null
+   },
+   "241": {
+    "type": "bytes",
+    "contents": "b'\\xf1'",
+    "dtype": null,
+    "shape": null
+   },
+   "242": {
+    "type": "bytes",
+    "contents": "b'\\xf2'",
+    "dtype": null,
+    "shape": null
+   },
+   "243": {
+    "type": "bytes",
+    "contents": "b'\\xf3'",
+    "dtype": null,
+    "shape": null
+   },
+   "244": {
+    "type": "bytes",
+    "contents": "b'\\xf4'",
+    "dtype": null,
+    "shape": null
+   },
+   "245": {
+    "type": "bytes",
+    "contents": "b'\\xf5'",
+    "dtype": null,
+    "shape": null
+   },
+   "246": {
+    "type": "bytes",
+    "contents": "b'\\xf6'",
+    "dtype": null,
+    "shape": null
+   },
+   "247": {
+    "type": "bytes",
+    "contents": "b'\\xf7'",
+    "dtype": null,
+    "shape": null
+   },
+   "248": {
+    "type": "bytes",
+    "contents": "b'\\xf8'",
+    "dtype": null,
+    "shape": null
+   },
+   "249": {
+    "type": "bytes",
+    "contents": "b'\\xf9'",
+    "dtype": null,
+    "shape": null
+   },
+   "250": {
+    "type": "bytes",
+    "contents": "b'\\xfa'",
+    "dtype": null,
+    "shape": null
+   },
+   "251": {
+    "type": "bytes",
+    "contents": "b'\\xfb'",
+    "dtype": null,
+    "shape": null
+   },
+   "252": {
+    "type": "bytes",
+    "contents": "b'\\xfc'",
+    "dtype": null,
+    "shape": null
+   },
+   "253": {
+    "type": "bytes",
+    "contents": "b'\\xfd'",
+    "dtype": null,
+    "shape": null
+   },
+   "254": {
+    "type": "bytes",
+    "contents": "b'\\xfe'",
+    "dtype": null,
+    "shape": null
+   },
+   "255": {
+    "type": "bytes",
+    "contents": "b'\\xff'",
+    "dtype": null,
+    "shape": null
+   },
+   "256": {
+    "type": "bytes",
+    "contents": "b'th'",
+    "dtype": null,
+    "shape": null
+   },
+   "257": {
+    "type": "bytes",
+    "contents": "b'the'",
+    "dtype": null,
+    "shape": null
+   }
+  },
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>indices = merge(indices, pair, new_index)  # @inspect indices @stepover
+{
+ "indices": {
+  "type": "list",
+  "contents": [
+   {
+    "type": "int",
+    "contents": 257,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 99,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 97,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 116,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 105,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 110,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 257,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 104,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 97,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 116,
+    "dtype": null,
+    "shape": null
+   }
+  ],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>counts = count_adjacent_pairs(indices)  # @inspect counts @stepover
+{
+ "counts": {
+  "type": "collections.defaultdict",
+  "contents": {
+   "(257, 32)": {
+    "type": "int",
+    "contents": 2,
+    "dtype": null,
+    "shape": null
+   },
+   "(32, 99)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(99, 97)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(97, 116)": {
+    "type": "int",
+    "contents": 2,
+    "dtype": null,
+    "shape": null
+   },
+   "(116, 32)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(32, 105)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(105, 110)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(110, 32)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(32, 257)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(32, 104)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   },
+   "(104, 97)": {
+    "type": "int",
+    "contents": 1,
+    "dtype": null,
+    "shape": null
+   }
+  },
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>pair = max(counts, key=counts.get)  # @inspect pair
+{
+ "pair": {
+  "type": "tuple",
+  "contents": [
+   {
+    "type": "int",
+    "contents": 257,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   }
+  ],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>new_index = 256 + i  # @inspect new_index
+{
+ "new_index": {
+  "type": "int",
+  "contents": 258,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>merges[pair] = new_index  # @inspect merges
+{
+ "merges": {
+  "type": "dict",
+  "contents": {
+   "(116, 104)": {
+    "type": "int",
+    "contents": 256,
+    "dtype": null,
+    "shape": null
+   },
+   "(256, 101)": {
+    "type": "int",
+    "contents": 257,
+    "dtype": null,
+    "shape": null
+   },
+   "(257, 32)": {
+    "type": "int",
+    "contents": 258,
+    "dtype": null,
+    "shape": null
+   }
+  },
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>vocab[new_index] = vocab[pair[0]] + vocab[pair[1]]  # @inspect vocab
+{
+ "vocab": {
+  "type": "dict",
+  "contents": {
+   "0": {
+    "type": "bytes",
+    "contents": "b'\\x00'",
+    "dtype": null,
+    "shape": null
+   },
+   "1": {
+    "type": "bytes",
+    "contents": "b'\\x01'",
+    "dtype": null,
+    "shape": null
+   },
+   "2": {
+    "type": "bytes",
+    "contents": "b'\\x02'",
+    "dtype": null,
+    "shape": null
+   },
+   "3": {
+    "type": "bytes",
+    "contents": "b'\\x03'",
+    "dtype": null,
+    "shape": null
+   },
+   "4": {
+    "type": "bytes",
+    "contents": "b'\\x04'",
+    "dtype": null,
+    "shape": null
+   },
+   "5": {
+    "type": "bytes",
+    "contents": "b'\\x05'",
+    "dtype": null,
+    "shape": null
+   },
+   "6": {
+    "type": "bytes",
+    "contents": "b'\\x06'",
+    "dtype": null,
+    "shape": null
+   },
+   "7": {
+    "type": "bytes",
+    "contents": "b'\\x07'",
+    "dtype": null,
+    "shape": null
+   },
+   "8": {
+    "type": "bytes",
+    "contents": "b'\\x08'",
+    "dtype": null,
+    "shape": null
+   },
+   "9": {
+    "type": "bytes",
+    "contents": "b'\\t'",
+    "dtype": null,
+    "shape": null
+   },
+   "10": {
+    "type": "bytes",
+    "contents": "b'\\n'",
+    "dtype": null,
+    "shape": null
+   },
+   "11": {
+    "type": "bytes",
+    "contents": "b'\\x0b'",
+    "dtype": null,
+    "shape": null
+   },
+   "12": {
+    "type": "bytes",
+    "contents": "b'\\x0c'",
+    "dtype": null,
+    "shape": null
+   },
+   "13": {
+    "type": "bytes",
+    "contents": "b'\\r'",
+    "dtype": null,
+    "shape": null
+   },
+   "14": {
+    "type": "bytes",
+    "contents": "b'\\x0e'",
+    "dtype": null,
+    "shape": null
+   },
+   "15": {
+    "type": "bytes",
+    "contents": "b'\\x0f'",
+    "dtype": null,
+    "shape": null
+   },
+   "16": {
+    "type": "bytes",
+    "contents": "b'\\x10'",
+    "dtype": null,
+    "shape": null
+   },
+   "17": {
+    "type": "bytes",
+    "contents": "b'\\x11'",
+    "dtype": null,
+    "shape": null
+   },
+   "18": {
+    "type": "bytes",
+    "contents": "b'\\x12'",
+    "dtype": null,
+    "shape": null
+   },
+   "19": {
+    "type": "bytes",
+    "contents": "b'\\x13'",
+    "dtype": null,
+    "shape": null
+   },
+   "20": {
+    "type": "bytes",
+    "contents": "b'\\x14'",
+    "dtype": null,
+    "shape": null
+   },
+   "21": {
+    "type": "bytes",
+    "contents": "b'\\x15'",
+    "dtype": null,
+    "shape": null
+   },
+   "22": {
+    "type": "bytes",
+    "contents": "b'\\x16'",
+    "dtype": null,
+    "shape": null
+   },
+   "23": {
+    "type": "bytes",
+    "contents": "b'\\x17'",
+    "dtype": null,
+    "shape": null
+   },
+   "24": {
+    "type": "bytes",
+    "contents": "b'\\x18'",
+    "dtype": null,
+    "shape": null
+   },
+   "25": {
+    "type": "bytes",
+    "contents": "b'\\x19'",
+    "dtype": null,
+    "shape": null
+   },
+   "26": {
+    "type": "bytes",
+    "contents": "b'\\x1a'",
+    "dtype": null,
+    "shape": null
+   },
+   "27": {
+    "type": "bytes",
+    "contents": "b'\\x1b'",
+    "dtype": null,
+    "shape": null
+   },
+   "28": {
+    "type": "bytes",
+    "contents": "b'\\x1c'",
+    "dtype": null,
+    "shape": null
+   },
+   "29": {
+    "type": "bytes",
+    "contents": "b'\\x1d'",
+    "dtype": null,
+    "shape": null
+   },
+   "30": {
+    "type": "bytes",
+    "contents": "b'\\x1e'",
+    "dtype": null,
+    "shape": null
+   },
+   "31": {
+    "type": "bytes",
+    "contents": "b'\\x1f'",
+    "dtype": null,
+    "shape": null
+   },
+   "32": {
+    "type": "bytes",
+    "contents": "b' '",
+    "dtype": null,
+    "shape": null
+   },
+   "33": {
+    "type": "bytes",
+    "contents": "b'!'",
+    "dtype": null,
+    "shape": null
+   },
+   "34": {
+    "type": "bytes",
+    "contents": "b'\"'",
+    "dtype": null,
+    "shape": null
+   },
+   "35": {
+    "type": "bytes",
+    "contents": "b'#'",
+    "dtype": null,
+    "shape": null
+   },
+   "36": {
+    "type": "bytes",
+    "contents": "b'$'",
+    "dtype": null,
+    "shape": null
+   },
+   "37": {
+    "type": "bytes",
+    "contents": "b'%'",
+    "dtype": null,
+    "shape": null
+   },
+   "38": {
+    "type": "bytes",
+    "contents": "b'&amp;'",
+    "dtype": null,
+    "shape": null
+   },
+   "39": {
+    "type": "bytes",
+    "contents": "b\"'\"",
+    "dtype": null,
+    "shape": null
+   },
+   "40": {
+    "type": "bytes",
+    "contents": "b'('",
+    "dtype": null,
+    "shape": null
+   },
+   "41": {
+    "type": "bytes",
+    "contents": "b')'",
+    "dtype": null,
+    "shape": null
+   },
+   "42": {
+    "type": "bytes",
+    "contents": "b'*'",
+    "dtype": null,
+    "shape": null
+   },
+   "43": {
+    "type": "bytes",
+    "contents": "b'+'",
+    "dtype": null,
+    "shape": null
+   },
+   "44": {
+    "type": "bytes",
+    "contents": "b','",
+    "dtype": null,
+    "shape": null
+   },
+   "45": {
+    "type": "bytes",
+    "contents": "b'-'",
+    "dtype": null,
+    "shape": null
+   },
+   "46": {
+    "type": "bytes",
+    "contents": "b'.'",
+    "dtype": null,
+    "shape": null
+   },
+   "47": {
+    "type": "bytes",
+    "contents": "b'/'",
+    "dtype": null,
+    "shape": null
+   },
+   "48": {
+    "type": "bytes",
+    "contents": "b'0'",
+    "dtype": null,
+    "shape": null
+   },
+   "49": {
+    "type": "bytes",
+    "contents": "b'1'",
+    "dtype": null,
+    "shape": null
+   },
+   "50": {
+    "type": "bytes",
+    "contents": "b'2'",
+    "dtype": null,
+    "shape": null
+   },
+   "51": {
+    "type": "bytes",
+    "contents": "b'3'",
+    "dtype": null,
+    "shape": null
+   },
+   "52": {
+    "type": "bytes",
+    "contents": "b'4'",
+    "dtype": null,
+    "shape": null
+   },
+   "53": {
+    "type": "bytes",
+    "contents": "b'5'",
+    "dtype": null,
+    "shape": null
+   },
+   "54": {
+    "type": "bytes",
+    "contents": "b'6'",
+    "dtype": null,
+    "shape": null
+   },
+   "55": {
+    "type": "bytes",
+    "contents": "b'7'",
+    "dtype": null,
+    "shape": null
+   },
+   "56": {
+    "type": "bytes",
+    "contents": "b'8'",
+    "dtype": null,
+    "shape": null
+   },
+   "57": {
+    "type": "bytes",
+    "contents": "b'9'",
+    "dtype": null,
+    "shape": null
+   },
+   "58": {
+    "type": "bytes",
+    "contents": "b':'",
+    "dtype": null,
+    "shape": null
+   },
+   "59": {
+    "type": "bytes",
+    "contents": "b';'",
+    "dtype": null,
+    "shape": null
+   },
+   "60": {
+    "type": "bytes",
+    "contents": "b'&lt;'",
+    "dtype": null,
+    "shape": null
+   },
+   "61": {
+    "type": "bytes",
+    "contents": "b'='",
+    "dtype": null,
+    "shape": null
+   },
+   "62": {
+    "type": "bytes",
+    "contents": "b'&gt;'",
+    "dtype": null,
+    "shape": null
+   },
+   "63": {
+    "type": "bytes",
+    "contents": "b'?'",
+    "dtype": null,
+    "shape": null
+   },
+   "64": {
+    "type": "bytes",
+    "contents": "b'@'",
+    "dtype": null,
+    "shape": null
+   },
+   "65": {
+    "type": "bytes",
+    "contents": "b'A'",
+    "dtype": null,
+    "shape": null
+   },
+   "66": {
+    "type": "bytes",
+    "contents": "b'B'",
+    "dtype": null,
+    "shape": null
+   },
+   "67": {
+    "type": "bytes",
+    "contents": "b'C'",
+    "dtype": null,
+    "shape": null
+   },
+   "68": {
+    "type": "bytes",
+    "contents": "b'D'",
+    "dtype": null,
+    "shape": null
+   },
+   "69": {
+    "type": "bytes",
+    "contents": "b'E'",
+    "dtype": null,
+    "shape": null
+   },
+   "70": {
+    "type": "bytes",
+    "contents": "b'F'",
+    "dtype": null,
+    "shape": null
+   },
+   "71": {
+    "type": "bytes",
+    "contents": "b'G'",
+    "dtype": null,
+    "shape": null
+   },
+   "72": {
+    "type": "bytes",
+    "contents": "b'H'",
+    "dtype": null,
+    "shape": null
+   },
+   "73": {
+    "type": "bytes",
+    "contents": "b'I'",
+    "dtype": null,
+    "shape": null
+   },
+   "74": {
+    "type": "bytes",
+    "contents": "b'J'",
+    "dtype": null,
+    "shape": null
+   },
+   "75": {
+    "type": "bytes",
+    "contents": "b'K'",
+    "dtype": null,
+    "shape": null
+   },
+   "76": {
+    "type": "bytes",
+    "contents": "b'L'",
+    "dtype": null,
+    "shape": null
+   },
+   "77": {
+    "type": "bytes",
+    "contents": "b'M'",
+    "dtype": null,
+    "shape": null
+   },
+   "78": {
+    "type": "bytes",
+    "contents": "b'N'",
+    "dtype": null,
+    "shape": null
+   },
+   "79": {
+    "type": "bytes",
+    "contents": "b'O'",
+    "dtype": null,
+    "shape": null
+   },
+   "80": {
+    "type": "bytes",
+    "contents": "b'P'",
+    "dtype": null,
+    "shape": null
+   },
+   "81": {
+    "type": "bytes",
+    "contents": "b'Q'",
+    "dtype": null,
+    "shape": null
+   },
+   "82": {
+    "type": "bytes",
+    "contents": "b'R'",
+    "dtype": null,
+    "shape": null
+   },
+   "83": {
+    "type": "bytes",
+    "contents": "b'S'",
+    "dtype": null,
+    "shape": null
+   },
+   "84": {
+    "type": "bytes",
+    "contents": "b'T'",
+    "dtype": null,
+    "shape": null
+   },
+   "85": {
+    "type": "bytes",
+    "contents": "b'U'",
+    "dtype": null,
+    "shape": null
+   },
+   "86": {
+    "type": "bytes",
+    "contents": "b'V'",
+    "dtype": null,
+    "shape": null
+   },
+   "87": {
+    "type": "bytes",
+    "contents": "b'W'",
+    "dtype": null,
+    "shape": null
+   },
+   "88": {
+    "type": "bytes",
+    "contents": "b'X'",
+    "dtype": null,
+    "shape": null
+   },
+   "89": {
+    "type": "bytes",
+    "contents": "b'Y'",
+    "dtype": null,
+    "shape": null
+   },
+   "90": {
+    "type": "bytes",
+    "contents": "b'Z'",
+    "dtype": null,
+    "shape": null
+   },
+   "91": {
+    "type": "bytes",
+    "contents": "b'['",
+    "dtype": null,
+    "shape": null
+   },
+   "92": {
+    "type": "bytes",
+    "contents": "b'\\\\'",
+    "dtype": null,
+    "shape": null
+   },
+   "93": {
+    "type": "bytes",
+    "contents": "b']'",
+    "dtype": null,
+    "shape": null
+   },
+   "94": {
+    "type": "bytes",
+    "contents": "b'^'",
+    "dtype": null,
+    "shape": null
+   },
+   "95": {
+    "type": "bytes",
+    "contents": "b'_'",
+    "dtype": null,
+    "shape": null
+   },
+   "96": {
+    "type": "bytes",
+    "contents": "b'`'",
+    "dtype": null,
+    "shape": null
+   },
+   "97": {
+    "type": "bytes",
+    "contents": "b'a'",
+    "dtype": null,
+    "shape": null
+   },
+   "98": {
+    "type": "bytes",
+    "contents": "b'b'",
+    "dtype": null,
+    "shape": null
+   },
+   "99": {
+    "type": "bytes",
+    "contents": "b'c'",
+    "dtype": null,
+    "shape": null
+   },
+   "100": {
+    "type": "bytes",
+    "contents": "b'd'",
+    "dtype": null,
+    "shape": null
+   },
+   "101": {
+    "type": "bytes",
+    "contents": "b'e'",
+    "dtype": null,
+    "shape": null
+   },
+   "102": {
+    "type": "bytes",
+    "contents": "b'f'",
+    "dtype": null,
+    "shape": null
+   },
+   "103": {
+    "type": "bytes",
+    "contents": "b'g'",
+    "dtype": null,
+    "shape": null
+   },
+   "104": {
+    "type": "bytes",
+    "contents": "b'h'",
+    "dtype": null,
+    "shape": null
+   },
+   "105": {
+    "type": "bytes",
+    "contents": "b'i'",
+    "dtype": null,
+    "shape": null
+   },
+   "106": {
+    "type": "bytes",
+    "contents": "b'j'",
+    "dtype": null,
+    "shape": null
+   },
+   "107": {
+    "type": "bytes",
+    "contents": "b'k'",
+    "dtype": null,
+    "shape": null
+   },
+   "108": {
+    "type": "bytes",
+    "contents": "b'l'",
+    "dtype": null,
+    "shape": null
+   },
+   "109": {
+    "type": "bytes",
+    "contents": "b'm'",
+    "dtype": null,
+    "shape": null
+   },
+   "110": {
+    "type": "bytes",
+    "contents": "b'n'",
+    "dtype": null,
+    "shape": null
+   },
+   "111": {
+    "type": "bytes",
+    "contents": "b'o'",
+    "dtype": null,
+    "shape": null
+   },
+   "112": {
+    "type": "bytes",
+    "contents": "b'p'",
+    "dtype": null,
+    "shape": null
+   },
+   "113": {
+    "type": "bytes",
+    "contents": "b'q'",
+    "dtype": null,
+    "shape": null
+   },
+   "114": {
+    "type": "bytes",
+    "contents": "b'r'",
+    "dtype": null,
+    "shape": null
+   },
+   "115": {
+    "type": "bytes",
+    "contents": "b's'",
+    "dtype": null,
+    "shape": null
+   },
+   "116": {
+    "type": "bytes",
+    "contents": "b't'",
+    "dtype": null,
+    "shape": null
+   },
+   "117": {
+    "type": "bytes",
+    "contents": "b'u'",
+    "dtype": null,
+    "shape": null
+   },
+   "118": {
+    "type": "bytes",
+    "contents": "b'v'",
+    "dtype": null,
+    "shape": null
+   },
+   "119": {
+    "type": "bytes",
+    "contents": "b'w'",
+    "dtype": null,
+    "shape": null
+   },
+   "120": {
+    "type": "bytes",
+    "contents": "b'x'",
+    "dtype": null,
+    "shape": null
+   },
+   "121": {
+    "type": "bytes",
+    "contents": "b'y'",
+    "dtype": null,
+    "shape": null
+   },
+   "122": {
+    "type": "bytes",
+    "contents": "b'z'",
+    "dtype": null,
+    "shape": null
+   },
+   "123": {
+    "type": "bytes",
+    "contents": "b'{'",
+    "dtype": null,
+    "shape": null
+   },
+   "124": {
+    "type": "bytes",
+    "contents": "b'|'",
+    "dtype": null,
+    "shape": null
+   },
+   "125": {
+    "type": "bytes",
+    "contents": "b'}'",
+    "dtype": null,
+    "shape": null
+   },
+   "126": {
+    "type": "bytes",
+    "contents": "b'~'",
+    "dtype": null,
+    "shape": null
+   },
+   "127": {
+    "type": "bytes",
+    "contents": "b'\\x7f'",
+    "dtype": null,
+    "shape": null
+   },
+   "128": {
+    "type": "bytes",
+    "contents": "b'\\x80'",
+    "dtype": null,
+    "shape": null
+   },
+   "129": {
+    "type": "bytes",
+    "contents": "b'\\x81'",
+    "dtype": null,
+    "shape": null
+   },
+   "130": {
+    "type": "bytes",
+    "contents": "b'\\x82'",
+    "dtype": null,
+    "shape": null
+   },
+   "131": {
+    "type": "bytes",
+    "contents": "b'\\x83'",
+    "dtype": null,
+    "shape": null
+   },
+   "132": {
+    "type": "bytes",
+    "contents": "b'\\x84'",
+    "dtype": null,
+    "shape": null
+   },
+   "133": {
+    "type": "bytes",
+    "contents": "b'\\x85'",
+    "dtype": null,
+    "shape": null
+   },
+   "134": {
+    "type": "bytes",
+    "contents": "b'\\x86'",
+    "dtype": null,
+    "shape": null
+   },
+   "135": {
+    "type": "bytes",
+    "contents": "b'\\x87'",
+    "dtype": null,
+    "shape": null
+   },
+   "136": {
+    "type": "bytes",
+    "contents": "b'\\x88'",
+    "dtype": null,
+    "shape": null
+   },
+   "137": {
+    "type": "bytes",
+    "contents": "b'\\x89'",
+    "dtype": null,
+    "shape": null
+   },
+   "138": {
+    "type": "bytes",
+    "contents": "b'\\x8a'",
+    "dtype": null,
+    "shape": null
+   },
+   "139": {
+    "type": "bytes",
+    "contents": "b'\\x8b'",
+    "dtype": null,
+    "shape": null
+   },
+   "140": {
+    "type": "bytes",
+    "contents": "b'\\x8c'",
+    "dtype": null,
+    "shape": null
+   },
+   "141": {
+    "type": "bytes",
+    "contents": "b'\\x8d'",
+    "dtype": null,
+    "shape": null
+   },
+   "142": {
+    "type": "bytes",
+    "contents": "b'\\x8e'",
+    "dtype": null,
+    "shape": null
+   },
+   "143": {
+    "type": "bytes",
+    "contents": "b'\\x8f'",
+    "dtype": null,
+    "shape": null
+   },
+   "144": {
+    "type": "bytes",
+    "contents": "b'\\x90'",
+    "dtype": null,
+    "shape": null
+   },
+   "145": {
+    "type": "bytes",
+    "contents": "b'\\x91'",
+    "dtype": null,
+    "shape": null
+   },
+   "146": {
+    "type": "bytes",
+    "contents": "b'\\x92'",
+    "dtype": null,
+    "shape": null
+   },
+   "147": {
+    "type": "bytes",
+    "contents": "b'\\x93'",
+    "dtype": null,
+    "shape": null
+   },
+   "148": {
+    "type": "bytes",
+    "contents": "b'\\x94'",
+    "dtype": null,
+    "shape": null
+   },
+   "149": {
+    "type": "bytes",
+    "contents": "b'\\x95'",
+    "dtype": null,
+    "shape": null
+   },
+   "150": {
+    "type": "bytes",
+    "contents": "b'\\x96'",
+    "dtype": null,
+    "shape": null
+   },
+   "151": {
+    "type": "bytes",
+    "contents": "b'\\x97'",
+    "dtype": null,
+    "shape": null
+   },
+   "152": {
+    "type": "bytes",
+    "contents": "b'\\x98'",
+    "dtype": null,
+    "shape": null
+   },
+   "153": {
+    "type": "bytes",
+    "contents": "b'\\x99'",
+    "dtype": null,
+    "shape": null
+   },
+   "154": {
+    "type": "bytes",
+    "contents": "b'\\x9a'",
+    "dtype": null,
+    "shape": null
+   },
+   "155": {
+    "type": "bytes",
+    "contents": "b'\\x9b'",
+    "dtype": null,
+    "shape": null
+   },
+   "156": {
+    "type": "bytes",
+    "contents": "b'\\x9c'",
+    "dtype": null,
+    "shape": null
+   },
+   "157": {
+    "type": "bytes",
+    "contents": "b'\\x9d'",
+    "dtype": null,
+    "shape": null
+   },
+   "158": {
+    "type": "bytes",
+    "contents": "b'\\x9e'",
+    "dtype": null,
+    "shape": null
+   },
+   "159": {
+    "type": "bytes",
+    "contents": "b'\\x9f'",
+    "dtype": null,
+    "shape": null
+   },
+   "160": {
+    "type": "bytes",
+    "contents": "b'\\xa0'",
+    "dtype": null,
+    "shape": null
+   },
+   "161": {
+    "type": "bytes",
+    "contents": "b'\\xa1'",
+    "dtype": null,
+    "shape": null
+   },
+   "162": {
+    "type": "bytes",
+    "contents": "b'\\xa2'",
+    "dtype": null,
+    "shape": null
+   },
+   "163": {
+    "type": "bytes",
+    "contents": "b'\\xa3'",
+    "dtype": null,
+    "shape": null
+   },
+   "164": {
+    "type": "bytes",
+    "contents": "b'\\xa4'",
+    "dtype": null,
+    "shape": null
+   },
+   "165": {
+    "type": "bytes",
+    "contents": "b'\\xa5'",
+    "dtype": null,
+    "shape": null
+   },
+   "166": {
+    "type": "bytes",
+    "contents": "b'\\xa6'",
+    "dtype": null,
+    "shape": null
+   },
+   "167": {
+    "type": "bytes",
+    "contents": "b'\\xa7'",
+    "dtype": null,
+    "shape": null
+   },
+   "168": {
+    "type": "bytes",
+    "contents": "b'\\xa8'",
+    "dtype": null,
+    "shape": null
+   },
+   "169": {
+    "type": "bytes",
+    "contents": "b'\\xa9'",
+    "dtype": null,
+    "shape": null
+   },
+   "170": {
+    "type": "bytes",
+    "contents": "b'\\xaa'",
+    "dtype": null,
+    "shape": null
+   },
+   "171": {
+    "type": "bytes",
+    "contents": "b'\\xab'",
+    "dtype": null,
+    "shape": null
+   },
+   "172": {
+    "type": "bytes",
+    "contents": "b'\\xac'",
+    "dtype": null,
+    "shape": null
+   },
+   "173": {
+    "type": "bytes",
+    "contents": "b'\\xad'",
+    "dtype": null,
+    "shape": null
+   },
+   "174": {
+    "type": "bytes",
+    "contents": "b'\\xae'",
+    "dtype": null,
+    "shape": null
+   },
+   "175": {
+    "type": "bytes",
+    "contents": "b'\\xaf'",
+    "dtype": null,
+    "shape": null
+   },
+   "176": {
+    "type": "bytes",
+    "contents": "b'\\xb0'",
+    "dtype": null,
+    "shape": null
+   },
+   "177": {
+    "type": "bytes",
+    "contents": "b'\\xb1'",
+    "dtype": null,
+    "shape": null
+   },
+   "178": {
+    "type": "bytes",
+    "contents": "b'\\xb2'",
+    "dtype": null,
+    "shape": null
+   },
+   "179": {
+    "type": "bytes",
+    "contents": "b'\\xb3'",
+    "dtype": null,
+    "shape": null
+   },
+   "180": {
+    "type": "bytes",
+    "contents": "b'\\xb4'",
+    "dtype": null,
+    "shape": null
+   },
+   "181": {
+    "type": "bytes",
+    "contents": "b'\\xb5'",
+    "dtype": null,
+    "shape": null
+   },
+   "182": {
+    "type": "bytes",
+    "contents": "b'\\xb6'",
+    "dtype": null,
+    "shape": null
+   },
+   "183": {
+    "type": "bytes",
+    "contents": "b'\\xb7'",
+    "dtype": null,
+    "shape": null
+   },
+   "184": {
+    "type": "bytes",
+    "contents": "b'\\xb8'",
+    "dtype": null,
+    "shape": null
+   },
+   "185": {
+    "type": "bytes",
+    "contents": "b'\\xb9'",
+    "dtype": null,
+    "shape": null
+   },
+   "186": {
+    "type": "bytes",
+    "contents": "b'\\xba'",
+    "dtype": null,
+    "shape": null
+   },
+   "187": {
+    "type": "bytes",
+    "contents": "b'\\xbb'",
+    "dtype": null,
+    "shape": null
+   },
+   "188": {
+    "type": "bytes",
+    "contents": "b'\\xbc'",
+    "dtype": null,
+    "shape": null
+   },
+   "189": {
+    "type": "bytes",
+    "contents": "b'\\xbd'",
+    "dtype": null,
+    "shape": null
+   },
+   "190": {
+    "type": "bytes",
+    "contents": "b'\\xbe'",
+    "dtype": null,
+    "shape": null
+   },
+   "191": {
+    "type": "bytes",
+    "contents": "b'\\xbf'",
+    "dtype": null,
+    "shape": null
+   },
+   "192": {
+    "type": "bytes",
+    "contents": "b'\\xc0'",
+    "dtype": null,
+    "shape": null
+   },
+   "193": {
+    "type": "bytes",
+    "contents": "b'\\xc1'",
+    "dtype": null,
+    "shape": null
+   },
+   "194": {
+    "type": "bytes",
+    "contents": "b'\\xc2'",
+    "dtype": null,
+    "shape": null
+   },
+   "195": {
+    "type": "bytes",
+    "contents": "b'\\xc3'",
+    "dtype": null,
+    "shape": null
+   },
+   "196": {
+    "type": "bytes",
+    "contents": "b'\\xc4'",
+    "dtype": null,
+    "shape": null
+   },
+   "197": {
+    "type": "bytes",
+    "contents": "b'\\xc5'",
+    "dtype": null,
+    "shape": null
+   },
+   "198": {
+    "type": "bytes",
+    "contents": "b'\\xc6'",
+    "dtype": null,
+    "shape": null
+   },
+   "199": {
+    "type": "bytes",
+    "contents": "b'\\xc7'",
+    "dtype": null,
+    "shape": null
+   },
+   "200": {
+    "type": "bytes",
+    "contents": "b'\\xc8'",
+    "dtype": null,
+    "shape": null
+   },
+   "201": {
+    "type": "bytes",
+    "contents": "b'\\xc9'",
+    "dtype": null,
+    "shape": null
+   },
+   "202": {
+    "type": "bytes",
+    "contents": "b'\\xca'",
+    "dtype": null,
+    "shape": null
+   },
+   "203": {
+    "type": "bytes",
+    "contents": "b'\\xcb'",
+    "dtype": null,
+    "shape": null
+   },
+   "204": {
+    "type": "bytes",
+    "contents": "b'\\xcc'",
+    "dtype": null,
+    "shape": null
+   },
+   "205": {
+    "type": "bytes",
+    "contents": "b'\\xcd'",
+    "dtype": null,
+    "shape": null
+   },
+   "206": {
+    "type": "bytes",
+    "contents": "b'\\xce'",
+    "dtype": null,
+    "shape": null
+   },
+   "207": {
+    "type": "bytes",
+    "contents": "b'\\xcf'",
+    "dtype": null,
+    "shape": null
+   },
+   "208": {
+    "type": "bytes",
+    "contents": "b'\\xd0'",
+    "dtype": null,
+    "shape": null
+   },
+   "209": {
+    "type": "bytes",
+    "contents": "b'\\xd1'",
+    "dtype": null,
+    "shape": null
+   },
+   "210": {
+    "type": "bytes",
+    "contents": "b'\\xd2'",
+    "dtype": null,
+    "shape": null
+   },
+   "211": {
+    "type": "bytes",
+    "contents": "b'\\xd3'",
+    "dtype": null,
+    "shape": null
+   },
+   "212": {
+    "type": "bytes",
+    "contents": "b'\\xd4'",
+    "dtype": null,
+    "shape": null
+   },
+   "213": {
+    "type": "bytes",
+    "contents": "b'\\xd5'",
+    "dtype": null,
+    "shape": null
+   },
+   "214": {
+    "type": "bytes",
+    "contents": "b'\\xd6'",
+    "dtype": null,
+    "shape": null
+   },
+   "215": {
+    "type": "bytes",
+    "contents": "b'\\xd7'",
+    "dtype": null,
+    "shape": null
+   },
+   "216": {
+    "type": "bytes",
+    "contents": "b'\\xd8'",
+    "dtype": null,
+    "shape": null
+   },
+   "217": {
+    "type": "bytes",
+    "contents": "b'\\xd9'",
+    "dtype": null,
+    "shape": null
+   },
+   "218": {
+    "type": "bytes",
+    "contents": "b'\\xda'",
+    "dtype": null,
+    "shape": null
+   },
+   "219": {
+    "type": "bytes",
+    "contents": "b'\\xdb'",
+    "dtype": null,
+    "shape": null
+   },
+   "220": {
+    "type": "bytes",
+    "contents": "b'\\xdc'",
+    "dtype": null,
+    "shape": null
+   },
+   "221": {
+    "type": "bytes",
+    "contents": "b'\\xdd'",
+    "dtype": null,
+    "shape": null
+   },
+   "222": {
+    "type": "bytes",
+    "contents": "b'\\xde'",
+    "dtype": null,
+    "shape": null
+   },
+   "223": {
+    "type": "bytes",
+    "contents": "b'\\xdf'",
+    "dtype": null,
+    "shape": null
+   },
+   "224": {
+    "type": "bytes",
+    "contents": "b'\\xe0'",
+    "dtype": null,
+    "shape": null
+   },
+   "225": {
+    "type": "bytes",
+    "contents": "b'\\xe1'",
+    "dtype": null,
+    "shape": null
+   },
+   "226": {
+    "type": "bytes",
+    "contents": "b'\\xe2'",
+    "dtype": null,
+    "shape": null
+   },
+   "227": {
+    "type": "bytes",
+    "contents": "b'\\xe3'",
+    "dtype": null,
+    "shape": null
+   },
+   "228": {
+    "type": "bytes",
+    "contents": "b'\\xe4'",
+    "dtype": null,
+    "shape": null
+   },
+   "229": {
+    "type": "bytes",
+    "contents": "b'\\xe5'",
+    "dtype": null,
+    "shape": null
+   },
+   "230": {
+    "type": "bytes",
+    "contents": "b'\\xe6'",
+    "dtype": null,
+    "shape": null
+   },
+   "231": {
+    "type": "bytes",
+    "contents": "b'\\xe7'",
+    "dtype": null,
+    "shape": null
+   },
+   "232": {
+    "type": "bytes",
+    "contents": "b'\\xe8'",
+    "dtype": null,
+    "shape": null
+   },
+   "233": {
+    "type": "bytes",
+    "contents": "b'\\xe9'",
+    "dtype": null,
+    "shape": null
+   },
+   "234": {
+    "type": "bytes",
+    "contents": "b'\\xea'",
+    "dtype": null,
+    "shape": null
+   },
+   "235": {
+    "type": "bytes",
+    "contents": "b'\\xeb'",
+    "dtype": null,
+    "shape": null
+   },
+   "236": {
+    "type": "bytes",
+    "contents": "b'\\xec'",
+    "dtype": null,
+    "shape": null
+   },
+   "237": {
+    "type": "bytes",
+    "contents": "b'\\xed'",
+    "dtype": null,
+    "shape": null
+   },
+   "238": {
+    "type": "bytes",
+    "contents": "b'\\xee'",
+    "dtype": null,
+    "shape": null
+   },
+   "239": {
+    "type": "bytes",
+    "contents": "b'\\xef'",
+    "dtype": null,
+    "shape": null
+   },
+   "240": {
+    "type": "bytes",
+    "contents": "b'\\xf0'",
+    "dtype": null,
+    "shape": null
+   },
+   "241": {
+    "type": "bytes",
+    "contents": "b'\\xf1'",
+    "dtype": null,
+    "shape": null
+   },
+   "242": {
+    "type": "bytes",
+    "contents": "b'\\xf2'",
+    "dtype": null,
+    "shape": null
+   },
+   "243": {
+    "type": "bytes",
+    "contents": "b'\\xf3'",
+    "dtype": null,
+    "shape": null
+   },
+   "244": {
+    "type": "bytes",
+    "contents": "b'\\xf4'",
+    "dtype": null,
+    "shape": null
+   },
+   "245": {
+    "type": "bytes",
+    "contents": "b'\\xf5'",
+    "dtype": null,
+    "shape": null
+   },
+   "246": {
+    "type": "bytes",
+    "contents": "b'\\xf6'",
+    "dtype": null,
+    "shape": null
+   },
+   "247": {
+    "type": "bytes",
+    "contents": "b'\\xf7'",
+    "dtype": null,
+    "shape": null
+   },
+   "248": {
+    "type": "bytes",
+    "contents": "b'\\xf8'",
+    "dtype": null,
+    "shape": null
+   },
+   "249": {
+    "type": "bytes",
+    "contents": "b'\\xf9'",
+    "dtype": null,
+    "shape": null
+   },
+   "250": {
+    "type": "bytes",
+    "contents": "b'\\xfa'",
+    "dtype": null,
+    "shape": null
+   },
+   "251": {
+    "type": "bytes",
+    "contents": "b'\\xfb'",
+    "dtype": null,
+    "shape": null
+   },
+   "252": {
+    "type": "bytes",
+    "contents": "b'\\xfc'",
+    "dtype": null,
+    "shape": null
+   },
+   "253": {
+    "type": "bytes",
+    "contents": "b'\\xfd'",
+    "dtype": null,
+    "shape": null
+   },
+   "254": {
+    "type": "bytes",
+    "contents": "b'\\xfe'",
+    "dtype": null,
+    "shape": null
+   },
+   "255": {
+    "type": "bytes",
+    "contents": "b'\\xff'",
+    "dtype": null,
+    "shape": null
+   },
+   "256": {
+    "type": "bytes",
+    "contents": "b'th'",
+    "dtype": null,
+    "shape": null
+   },
+   "257": {
+    "type": "bytes",
+    "contents": "b'the'",
+    "dtype": null,
+    "shape": null
+   },
+   "258": {
+    "type": "bytes",
+    "contents": "b'the '",
+    "dtype": null,
+    "shape": null
+   }
+  },
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>indices = merge(indices, pair, new_index)  # @inspect indices @stepover
+{
+ "indices": {
+  "type": "list",
+  "contents": [
+   {
+    "type": "int",
+    "contents": 258,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 99,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 97,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 116,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 105,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 110,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 258,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 104,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 97,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 116,
+    "dtype": null,
+    "shape": null
+   }
+  ],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>get_compression_ratio</h3><pre>def get_compression_ratio(string: str, indices: list[int]) -&gt; float:  # @inspect string indices
+{
+ "string": {
+  "type": "str",
+  "contents": "the cat in the hat",
+  "dtype": null,
+  "shape": null
+ },
+ "indices": {
+  "type": "list",
+  "contents": [
+   {
+    "type": "int",
+    "contents": 258,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 99,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 97,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 116,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 105,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 110,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 258,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 104,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 97,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 116,
+    "dtype": null,
+    "shape": null
+   }
+  ],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>num_bytes = len(bytes(string, encoding="utf-8"))  # @inspect num_bytes
+{
+ "num_bytes": {
+  "type": "int",
+  "contents": 18,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>num_tokens = len(indices)                       # @inspect num_tokens
+{
+ "num_tokens": {
+  "type": "int",
+  "contents": 12,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>train_bpe</h3><pre>compression_ratio = get_compression_ratio(string, indices)  # @inspect compression_ratio
+{
+ "compression_ratio": {
+  "type": "float",
+  "contents": 1.5,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>bpe_tokenizer</h3><h2 id="s37">Using the tokenizer</h2><p>Now, given a new text, we can encode it.</p><pre>string = "the quick brown fox"  # @inspect string
+{
+ "string": {
+  "type": "str",
+  "contents": "the quick brown fox",
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>encode</h3><pre>indices = list(map(int, string.encode("utf-8")))  # @inspect indices
+{
+ "indices": {
+  "type": "list",
+  "contents": [
+   {
+    "type": "int",
+    "contents": 116,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 104,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 101,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 113,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 117,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 105,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 99,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 107,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 98,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 114,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 111,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 119,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 110,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 102,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 111,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 120,
+    "dtype": null,
+    "shape": null
+   }
+  ],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>for pair, new_index in self.params.merges.items():  # @inspect pair, @inspect new_index
+{
+ "new_index": {
+  "type": "int",
+  "contents": 256,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>for pair, new_index in self.params.merges.items():  # @inspect pair, @inspect new_index
+{
+ "new_index": {
+  "type": "int",
+  "contents": 257,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>merge</h3><pre>def merge(indices: list[int], pair: tuple[int, int], new_index: int) -&gt; list[int]:  # @inspect indices, @inspect pair, @inspect new_index
+{
+ "new_index": {
+  "type": "int",
+  "contents": 257,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>new_indices = []  # @inspect new_indices
+{
+ "new_indices": {
+  "type": "list",
+  "contents": [],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>i = 0  # @inspect i
+{
+ "i": {
+  "type": "int",
+  "contents": 0,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>encode</h3><pre>for pair, new_index in self.params.merges.items():  # @inspect pair, @inspect new_index
+{
+ "new_index": {
+  "type": "int",
+  "contents": 258,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>for pair, new_index in self.params.merges.items():  # @inspect pair, @inspect new_index
+{
+ "new_index": {
+  "type": "int",
+  "contents": 258,
+  "dtype": null,
+  "shape": null
+ }
+}</pre><h3>bpe_tokenizer</h3><pre>indices = tokenizer.encode(string)  # @inspect indices
+{
+ "indices": {
+  "type": "list",
+  "contents": [
+   {
+    "type": "int",
+    "contents": 258,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 113,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 117,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 105,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 99,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 107,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 98,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 114,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 111,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 119,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 110,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 32,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 102,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 111,
+    "dtype": null,
+    "shape": null
+   },
+   {
+    "type": "int",
+    "contents": 120,
+    "dtype": null,
+    "shape": null
+   }
+  ],
+  "dtype": null,
+  "shape": null
+ }
+}</pre><pre>reconstructed_string = tokenizer.decode(indices)  # @inspect reconstructed_string @stepover
+{
+ "reconstructed_string": {
+  "type": "str",
+  "contents": "the quick brown fox",
+  "dtype": null,
+  "shape": null
+ }
+}</pre><p>In Assignment 1, you will go beyond this in the following ways:</p><p>- encode() currently loops over all merges. Only loop over merges that matter.</p><p>- Detect and preserve special tokens (e.g., &lt;|endoftext|&gt;).</p><p>- Use pre-tokenization (e.g., the GPT-2 tokenizer regex).</p><p>- Try to make the implementation as fast as possible.</p><h3>tokenization</h3><p>Summary:</p><p>- Tokenizer: strings ↔ tokens (indices)</p><p>- Character-based, byte-based, word-based tokenization are highly suboptimal</p><p>- BPE is an effective heuristic that is data-driven</p><p>- Tokenization is a separate step, maybe one day do it end-to-end from bytes...</p><p>But whatever solution needs to satisfy:</p><p>1. Model (e.g., Transformer) should operate on chunks (abstractions) of the sequence (text, video, DNA, etc.)</p><p>2. Chunks should be variable (allocate more model capacity to interesting chunks)</p><h3>main</h3><p>Next time: resource accounting</p></article></main></body></html>

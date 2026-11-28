@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/><title>语言模型评估 · CS336 中文讲义</title><link href="../assets/reader.css" rel="stylesheet"/></head><body><main class="reader"><nav class="crumb"><a href="../index.html">全课程目录</a></nav><p class="eyebrow">第 12 讲　/　5 月 6 日　/　Percy Liang</p><h1>语言模型评估</h1><div class="links"><a href="../originals/lecture_12.html">课堂演示 · 离线图文</a> <a href="../materials/lectures/lecture_12.py">讲义源码</a> <a href="../transcripts/12.html">带时间戳逐字稿</a> <a href="https://www.youtube.com/watch?v=JpAxdTWQJxM">官方回放</a></div><details class="toc"><summary>本页目录</summary><a href="#s1">从使用问题倒推测量方法</a><a href="#s2">困惑度怎么算，以及课件中两处写法</a><a href="#s3">从单选题到开放对话</a><a href="#s4">给分数加上可信的范围</a><a href="#s5">按源代码复习</a></details><article><h2 id="s1">从使用问题倒推测量方法</h2>
+<p>要挑选一款回答产品文档问题的模型，直接看综合榜很难回答实际决策。可以先把工作拆成用户真正关心的结果：回答能否引用正确版本、能否按条件给出具体步骤、证据不足时能否标明限制。抽取符合实际比例的提问，给出明确的评分规则，盲评回答，并同时记录延迟和成本。若要研究某种训练方法，还需固定训练预算和评测配方。若要评估完整助手，则应记录检索、工具、系统提示与重试次数，解释结果属于哪个系统。</p>
+<h2 id="s2">困惑度怎么算，以及课件中两处写法</h2>
+<p>对逐 token 自回归模型，测试语料的平均负对数似然 L=−Σᵢlog p(xᵢ|x₍&lt;ᵢ₎)/n，困惑度 PPL=exp(L)。它等于模型给观察到的正确 token 的概率几何平均数的倒数。若两个 token 的预测概率分别为 1/2 与 1/8，几何平均数为 1/4，困惑度为 4。较小的值表示模型对观察数据分配了较高的平均对数概率。<a href="https://huggingface.co/docs/transformers/perplexity">Transformers 文档的定义与固定上下文测量方法</a></p>
+<p id="check-14"><strong>公式核查。</strong> 课件 <code>perplexity()</code> 第 83 行把理想困惑度写作 H(t)。以自然对数计，最小期望交叉熵是 H(t)，因为 H(t,p)=H(t)+D<sub>KL</sub>(t‖p)；对应总体困惑度下限是<strong>exp(H(t))</strong>。若按位计，则是 2<sup>H(t)</sup>。第 90 行条件困惑度的幂次也应取负号：给定提示 x 和含 m 个 token 的答案 y，PPL(y|x)=p(y|x)<sup>−1/m</sup>。公平二元数据源由完全匹配的模型预测时，每个事件概率 0.5，熵为 1 bit，困惑度为 2，可同时检验两条公式。<a href="../originals/lecture_12-code.html#L60">课堂源码第 60–90 行</a> · <a href="https://huggingface.co/docs/transformers/perplexity">标准困惑度定义</a></p>
+<p>对固定长度窗口模型，分成互不重叠的片段会丢失边界附近的左侧上下文。滑动窗口时可以让输入重叠，只对新增的目标 token 计分一次。答案评分要屏蔽提示和 padding，跨文档拼接时写明是否保持上下文。汇总时把各批的负对数似然先相加，再除全部有效 token 数并取指数。更换分词器会改变 n，若能保障原始字节序列、可逆编码和边界口径一致，可附报每字节位数作为共同单位。</p>
+<h2 id="s3">从单选题到开放对话</h2>
+<div class="scroll"><table><thead><tr><th>目标</th><th>观测</th><th>解释结果时要控制的因素</th></tr></thead><tbody>
+<tr><td>考试题的知识与推理</td><td>MMLU、GPQA、HLE 等的答对比例</td><td>题目来源、题目难度、选项顺序、是否允许工具、答案解析器</td></tr>
+<tr><td>开放式回复的偏好</td><td>匿名成对比较或评分量表</td><td>人群、语言、回答长度、展示顺序、标注者是否有能力核对事实</td></tr>
+<tr><td>智能体完成工作</td><td>提交补丁是否通过测试、任务状态是否达标</td><td>环境版本、外部工具、调用预算、失败重试、测试覆盖率</td></tr>
+<tr><td>抽象规则推断</td><td>从若干输入输出示例推断新的变换</td><td>先验知识、尝试次数、是否有环境反馈，规则是否有歧义</td></tr>
+<tr><td>安全行为</td><td>特定风险情境下合规率及无害请求的误拒率</td><td>政策、语言、上下文、评分误差和不同风险的严重程度</td></tr>
+</tbody></table></div>
+<p><strong>试题。</strong> 选择题可直接要求输出字母，也可分别计算各候选续写的条件概率；选项长短会影响未归一化的对数似然，排序方式须预先固定。题库越难，可能越能区分高分模型，同时也可能偏离用户任务。GPQA 原研究通过领域专家与非专家答题来校准难度。引用任何分数时要注明题集版本、抽样范围及提示策略。<a href="https://arxiv.org/abs/2311.12022">GPQA 题目制作与专家评测</a></p>
+<p><strong>开放对话。</strong> Arena 让用户提交真实问题，盲选两个回答中更喜欢的一个。用 Bradley–Terry 模型，可写 P(A 优于 B)=1/(1+exp(−(s<sub>A</sub>−s<sub>B</sub>)))，用所有比较拟合相对分数。分数加上相同常数不改变概率，所以必须固定基准。比较网络如分裂成两套不相交的模型，就无法从数据推断两组间的相对水平。用户可能喜欢更长或更自信的回答，有事实错误仍可能赢；采用明确量表、随机交换左右顺序、抽样人工复核可帮助解释偏好。AlpacaEval 的长度控制评估专门研究了这一因素。<a href="https://arxiv.org/abs/2403.04132">Chatbot Arena 原论文</a> · <a href="https://arxiv.org/abs/2404.04475">长度控制的 AlpacaEval</a></p>
+<p><strong>行动与推理。</strong> 给智能体一个版本固定的仓库和真实问题，请它生成补丁，再在隔离环境运行测试。SWE-bench 用这类机制建立可复现任务。相同基础模型更换工具、提示或重试预算后，整个系统的成功率可能改变。若测试只检查一个示例，硬编码它也可能得分；加入覆盖边界条件的隐藏测试、抽查成功轨迹，可发现指标与目标的偏差。ARC 类评测在示例中隐含规则，考查对新任务的适应。互动式任务额外测量探索与反馈利用，每次尝试的预算也要记录。<a href="https://arxiv.org/abs/2310.06770">SWE-bench 原论文</a> · <a href="https://arcprize.org/arc-agi">ARC 任务说明</a></p>
+<h2 id="s4">给分数加上可信的范围</h2>
+<p>有 200 道题，A 答对 120 道，B 答对 124 道。分别看 60% 与 62% 会丢失“是否是同一题”的信息。假设两者都对 110 道，只有 A 对 10 道，只有 B 对 14 道，则 24 个分歧贡献了差值。可对题目进行配对 bootstrap，或对不一致的题目做 McNemar 检验。若每篇文章产生多题，以文章为重采样单位更能反映样本相关性。另按语言和任务报告分项；总体均分的轻微上升可能掩盖重要子集的显著退步。</p>
+<p>真实用户问题可提升生态效度，但可能带入隐私与流量偏差。医务工作、办公任务等领域应由真正了解流程的人确认题目与评分细则。对安全评测同时报告应拒和应答题的表现，仅靠全部拒绝也可能在单一风险指标上表现良好。把题目来源、模型看得到什么、裁判判定规则公开，才能解释不同系统之间的差异。</p>
+<h3>怎样追查训练集污染</h3>
+<p>划分测试集只是第一步，大规模网页语料可能含有题目副本、题解或翻译。可以比较已知训练材料与题库的重复片段，使用时间明确的新题、私有题库或动态环境，并检查发布时间与复制来源。对黑箱模型，可研究其对测试样本原先顺序和随机顺序的似然偏好；该检验需要可交换性等假设。检验没有发现污染时，仍受检测能力、样本量以及是否能拿到概率的限制。<a href="https://arxiv.org/abs/2310.17623">黑箱模型测试集污染的统计检验</a></p>
+<p>一次可以复现的评估，应保留测试版本、样本 ID、系统提示、模型版本、温度、生成上限、工具及重试规则、解析逻辑和逐样本结果。把评判器与预测同时保存，按错误类别抽查，如知识错误、识别格式失败、工具超时。这些信息决定了后续应改训练数据、提示格式还是服务实现。</p>
+<h2 id="s5">按源代码复习</h2>
+<p><code>what_is_good</code> 与 <code>perplexity</code> 定义任务和损失；<code>exam_benchmarks</code>、<code>chat_benchmarks</code> 比较客观答题与偏好；<code>agentic_benchmarks</code>、<code>pure_reasoning_benchmarks</code> 和 <code>safety_benchmarks</code> 改变被测行为；<code>realism</code>、<code>validity</code> 回到真实需求和污染。录像约 35 分钟讨论真实投票人群的偏差，约 65 分钟转向生态效度。<a href="https://cs336.stanford.edu/lectures/?trace=lecture_12">课堂代码轨迹</a> · <a href="https://www.youtube.com/watch?v=JpAxdTWQJxM&amp;t=3900s">录像 1:05:00</a></p>
+<details><summary>自测：两段文本的 PPL 分别是 2 和 8，长度分别为 100、300 个有效 token。语料整体的 PPL 是多少？</summary><p>按 token 加权平均对数后取指数，即 exp((100 ln 2+300 ln 8)/400)=2²·⁵≈5.66。算术平均会错误地把非线性变换提前。若评价问答内容，再只计算答案对应的位置。</p></details>
+</article><nav class="pager"><a href="11.html">← 规模定律的应用与局限</a><a href="13.html">预训练语料的来源 →</a></nav></main></body></html>

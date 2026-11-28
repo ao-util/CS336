@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/><title>多模态语言模型 · CS336 中文讲义</title><link href="../assets/reader.css" rel="stylesheet"/></head><body><main class="reader"><nav class="crumb"><a href="../index.html">全课程目录</a></nav><p class="eyebrow">第 17 讲　/　5 月 27 日　/　Percy Liang</p><h1>多模态语言模型</h1><div class="links"><a href="../originals/lecture_17.html">课堂演示 · 离线图文</a> <a href="../materials/lectures/lecture_17.py">讲义源码</a> <a href="../transcripts/17.html">带时间戳逐字稿</a> <a href="https://www.youtube.com/watch?v=26FtD08ZpOU">官方回放</a></div><details class="toc"><summary>本页目录</summary><a href="#s1">CLIP 如何用配对数据学习语义</a><a href="#s2">SigLIP 把每个配对当作二分类</a><a href="#s3">从图像向量到能回答问题的语言模型</a><a href="#s4">Qwen-VL 系列怎样保留位置与分辨率</a><a href="#s5">生成图像为什么又需要一个解码器</a><a href="#s6">对照Python 课件阅读</a></details><article><p>给模型看一张列车时刻表，问“周日最晚一班几点发车”。识别出这是时刻表只完成了第一步，它还要保留表格边缘的小字、行列的相对位置，以及问题中“周日”和“最晚”的含义。如果还要生成一张新表格，模型又得把输出变成有空间结构的像素。本讲沿着图文匹配、视觉问答和图文交错生成三种目标来比较架构。</p>
+<h2 id="s1">CLIP 如何用配对数据学习语义</h2>
+<p>一个含 B 对真实图文的批次中，图像编码器给出归一化向量 u<sub>i</sub>，文本编码器给出 v<sub>j</sub>。令 S<sub>ij</sub>=u<sub>i</sub>·v<sub>j</sub>/τ，τ 为正温度。矩阵对角线是原配对。以图找文时，对每行做 softmax 并最大化对角位置概率；以文找图时沿列重复。训练损失是两种方向交叉熵的平均。降低温度会放大相似度差异，也会使错配的高相似负样本产生更强梯度。<a href="https://arxiv.org/abs/2103.00020">CLIP §2，图 3</a></p>
+<p>例如两对图文的相似度矩阵为 [[2,0],[0,2]]，此处已算入温度。每行真配对概率是 e²/(e²+1)≈0.881，平均损失约 0.127；列方向恰好相同。零样本分类时，可把各类写成提示句，将同一图像与这些文本表示比较。此方法要求文本描述能区分类别，提示措辞和图像分布都会影响结果。一个批次里两张不同的红色自行车都可能匹配“自行车”这条描述，所以未标为正例的配对也可能有相同语义。</p>
+<figure><img alt="CLIP 展示批内图文匹配训练和基于类别文字的零样本分类" loading="lazy" src="../materials/lectures/images/clip.png" style="max-width:100%;height:auto"/><figcaption>CLIP 原论文示意图，转载自课程材料。训练时在一批配对中找正确匹配，使用时把任务类别写成可比较的文本。</figcaption></figure>
+<h2 id="s2">SigLIP 把每个配对当作二分类</h2>
+<p>SigLIP 对每个图文对给一个二元标签 z<sub>ij</sub>∈{+1,−1}，优化 −log σ(z<sub>ij</sub>s<sub>ij</sub>)，其中分数可含可学习缩放和偏置。B 张图和 B 段文本完全配对时有 B 个正例、B(B−1) 个负例。正负比例随 B 改变，初始偏置和负例采样因此会影响训练。与 CLIP 的双向 softmax 相比，每对的损失可分块累加，免去计算同一个全局 softmax 分母。若仍想利用其他设备上的负例，交换嵌入的通信成本依然存在。<a href="https://arxiv.org/abs/2303.15343">Zhai 等，SigLIP</a></p>
+<p id="check-20"><strong>勘误 · 对比训练效率的硬件前提。</strong> <code>siglip()</code> 将 TPU v4 的 FLOP/s 写得低于 v3。Google Cloud 在相同的“每芯片、BF16 峰值”口径下给出的 v3 是 123 TFLOP/s，v4 是 275 TFLOP/s。实测训练时长还取决于芯片数、利用率、初始化、数据和总训练样本数。要隔离损失函数本身的效果，应比较同一硬件与近似等计算预算的实验。<a href="https://docs.cloud.google.com/tpu/docs/v3">TPU v3 规格</a> · <a href="https://docs.cloud.google.com/tpu/docs/v4">TPU v4 规格</a></p>
+<h2 id="s3">从图像向量到能回答问题的语言模型</h2>
+<p>ViT 将图像切为 patch。设图像 336×336，每块 14×14，便得到 24×24=576 个网格位置（另可能有汇总位置）。图像分类常取全局向量，但阅读时刻表需要局部网格特征。可以让视觉编码器输出 N×d<sub>v</sub> 特征，用线性层或 MLP 投影成 N×d<sub>LM</sub>，在语言输入中用这些向量替换图像占位符。解码器通过因果注意力在视觉上下文之后生成答案。位置、图像边界和掩码需要一起扩展，否则即使特征维数正确，模型也可能读错输入。</p>
+<p>LLaVA 的早期方案先冻结视觉编码器和语言模型，在图文配对数据上训练投影层，使视觉表示进入语言模型可用的空间；随后在视觉指令数据上调整投影层和语言模型，保持视觉编码器冻结。作者用文本版 GPT-4 根据已有图注、物体框等描述产生对话和问答，再与原图配对。教师能利用的信息受描述内容限制，这解释了为何一套对话看似自然，也可能缺少只能从像素读取的证据。<a href="https://arxiv.org/abs/2304.08485">LLaVA 原论文</a></p>
+<p>LLaVA-OneVision 进一步兼容单图、多图与视频。单图切成多块可保留细节；多图输入要为每张分配预算；视频有大量时间上相关的帧，常用抽帧和空间池化。若每帧固定 576 个位置，32 帧就需要 18,432 个位置；把每帧网格在每一空间方向缩小一半，视觉位置只剩 4,608 个。对依赖小字或短暂事件的题，两种压缩各有丢失风险。因此应分别用 OCR、时间定位、跨图关系测试这些选择。<a href="https://arxiv.org/abs/2408.03326">LLaVA-OneVision</a></p>
+<h2 id="s4">Qwen-VL 系列怎样保留位置与分辨率</h2>
+<div class="scroll"><table><thead><tr><th>模型</th><th>传给语言模型的视觉信息</th><th>针对的问题</th></tr></thead><tbody>
+<tr><td>Qwen-VL</td><td>视觉编码器与带二维位置的交叉注意力适配器，压缩成固定长度的表示。用特殊标记描述图片、区域框、指代。</td><td>以有限的语言上下文支持问答、文字识别与区域定位。固定压缩会给精细图像造成瓶颈。</td></tr>
+<tr><td>Qwen2-VL</td><td>动态分辨率使不同图像占不同数量的位置；合并邻近 2×2 视觉特征。M-RoPE 将旋转位置编码的通道分给时间、高度、宽度。</td><td>在保留空间关系的同时压缩视觉序列；视频还需区分相同坐标在不同帧的内容。</td></tr>
+<tr><td>Qwen3-VL</td><td>不同频段交错分配时空轴，引入显式视频时间戳，用 DeepStack 将不同层级的视觉特征注入语言模型多层。</td><td>兼顾跨帧定位和局部细节；长上下文课程与多模态损失再加权处理训练中长度悬殊的样本。</td></tr>
+</tbody></table></div>
+<p><strong>核查 · 224×224 为什么会得到 66 个位置？</strong> 在 Qwen2-VL §2.1 的例子中，14 像素 patch 产生 16×16=256 个网格特征，每 2×2 合并后剩 64 个视觉内容位置，再加一对视觉起止标记，共 66 个送入语言模型的位置。调试时将输入标记数和视觉网格数分开计；某些图像边长还要按处理器的分辨率规则调整。<a href="https://arxiv.org/html/2409.12191v2#S2.SS1">Qwen2-VL §2.1</a> · <a href="https://arxiv.org/html/2511.21631v1#S2">Qwen3-VL §2</a></p>
+<h2 id="s5">生成图像为什么又需要一个解码器</h2>
+<p>要用同一个自回归词表生成图像，Chameleon 先把 512×512 图像编码成 1024 个离散索引；码本有 8192 个条目。图像编码器为每个位置挑合适的码本向量，图像解码器从量化表示重建像素。训练语言模型时，把这些整数与文本 token 串成图文交错的序列，统一预测下一项；生成图像时再把输出的视觉索引还原。固定分辨率与量化容量限制了细小笔画等信息的恢复，即使自回归部分完美预测，也无法找回编码器已经丢掉的细节。<a href="https://arxiv.org/html/2405.09818#S2.SS1">Chameleon §2.1，离散化与词表</a></p>
+<p>同一训练批中的图像区域通常占许多位置。若所有 token 等权，模型在两种模态上的优化份额取决于序列长度与训练配比。Chameleon 报告了归一化注意力查询/键与用于限制 logits 漂移的正则化等稳定训练措施。对视觉生成应同时检查离散重建上限、生成图像和图文混排；对视觉问答可再做两个对照：移走图像，观察模型是否仍靠题目猜对；交换两张结构相似但答案不同的图，观察答案是否随图改变。<a href="https://arxiv.org/html/2405.09818#S2.SS3">Chameleon §2.3，训练稳定性</a></p>
+<details><summary>自测：把长时刻表缩放成小正方形后，模型说对了“列车”，却读错班次。应先查哪一层？</summary><p>先检查送入视觉编码器的实际像素，确认周日列没有在居中裁剪中消失，再检查字符大小、patch 网格和令牌合并。保留高分辨率局部图块重新测试，如果错误消失，瓶颈很可能出现在视觉预处理或压缩；若仍错误，再用标注框和单元格问答测试定位、OCR 与语言推理。</p></details>
+<p>课上从图文匹配讲到图文统一生成，可按三个时间点回看。<a href="https://www.youtube.com/watch?v=26FtD08ZpOU&amp;t=280s">04:40 CLIP</a> · <a href="https://www.youtube.com/watch?v=26FtD08ZpOU&amp;t=1371s">22:51 SigLIP</a> · <a href="https://www.youtube.com/watch?v=26FtD08ZpOU&amp;t=4046s">1:07:26 Chameleon</a> · <a href="https://cs336.stanford.edu/lectures/?trace=lecture_17">官方交互课件</a></p>
+<h2 id="s6">对照Python 课件阅读</h2>
+<div class="scroll"><table><thead><tr><th>原件位置</th><th>阅读要点</th></tr></thead><tbody>
+<tr><th scope="row">第 4–97 行 · main、clip</th><td>以双向匹配目标连接图像和语言编码器。逐行检查相似度矩阵的方向，并在零样本推理阶段把类别转成文字。</td></tr>
+<tr><th scope="row">第 98–123 行 · siglip</th><td>比较批内 softmax 与每对 sigmoid 的分母、负例和分布式通信。硬件比较要对齐每芯片口径。</td></tr>
+<tr><th scope="row">第 124–194 行 · llava、llava_onevision</th><td>顺着特征维度跟踪视觉塔、投影层与语言模型；再观察单图、多图、视频分别怎样消耗上下文。</td></tr>
+<tr><th scope="row">第 195–235 行 · qwen_vl、qwen2_vl</th><td>比较固定查询压缩与动态视觉序列，拆解 224 像素算例及时间、高、宽三维位置编码。</td></tr>
+<tr><th scope="row">第 236–267 行 · qwen3_vl</th><td>把跨层视觉特征、交错位置编码与显式时间戳对应到各自的模块，再看训练从短到长的安排。</td></tr>
+<tr><th scope="row">第 268–302 行 · chameleon</th><td>逐步追踪像素到码本索引、下一个 token 预测和图像重建。区分输入保真度与从条件生成图像的能力。</td></tr></tbody></table></div>
+</article><nav class="pager"><a href="16.html">← 可验证奖励与推理强化学习</a><a href="18.html">Daniel Selsam 嘉宾课 →</a></nav></main></body></html>

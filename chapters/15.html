@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/><title>中期训练、监督微调与 RLHF · CS336 中文讲义</title><link href="../assets/reader.css" rel="stylesheet"/></head><body><main class="reader"><nav class="crumb"><a href="../index.html">全课程目录</a></nav><p class="eyebrow">第 15 讲　/　5 月 18 日　/　Tatsunori Hashimoto</p><h1>中期训练、监督微调与 RLHF</h1><div class="links"><a href="../materials/lectures/lecture_15.pdf">幻灯片 PDF</a> <a href="../transcripts/15.html">带时间戳逐字稿</a> <a href="https://www.youtube.com/watch?v=2oH6PWPrYFo">官方回放</a></div><details class="toc"><summary>本页目录</summary><a href="#s1">把指令数据变成交叉熵</a><a href="#s2">数据的来源会写进模型行为</a><a href="#s3">从成对偏好估计奖励</a><a href="#s4">PPO 怎样使用奖励</a><a href="#s5">DPO 的推导与可检查的损失</a><a href="#s6">检查过度优化</a><a href="#s7">对照幻灯片阅读</a></details><article><p>对同一个问题，基础模型可能续写另一道题，也可能给出一篇正确但冗长的说明。即便它有解题能力，用户想要的输出在其分布中也未必占足够概率。第 15 讲从两个不同的训练信号出发：给模型看一个希望它模仿的回答，或者让人比较两个回答，再借助偏好调整它的输出分布。</p>
+<h2 id="s1">把指令数据变成交叉熵</h2>
+<p>设上下文 x 含系统约定、用户问题和历史消息，y 是选定的示范回答。教师强制训练时，预测 y<sub>t</sub> 的输入只含 x 和 y 的前缀。典型的回答掩码损失是 L = −Σ m<sub>t</sub> log π<sub>θ</sub>(y<sub>t</sub> | x,y<sub>&lt;t</sub>)/Σ m<sub>t</sub>，其中 m 选择参与监督的助手 token。提示仍需参与注意力计算。如果把多轮对话打包，先明确监督全部助手轮次还是仅最后一轮；然后核查右移后的标签、角色分隔符、结束符与填充。漏掉结束符会改变回答何时应停止的训练信号。</p>
+<p>一个小算例：示范回答由两个 token 构成，模型对正确 token 依次给出 0.8、0.25。平均负对数似然为 −(ln 0.8 + ln 0.25)/2 ≈ 0.805。换成包含十个 padding token 的批次，正确掩码下这个数不变。在同一批中按所有回答 token 平均，会让较长回答有更大总权重；先按回答长度平均再按样本平均，则让每个示范有相同权重。这是可以在小样本上手算核验的训练定义。</p>
+<h2 id="s2">数据的来源会写进模型行为</h2>
+<div class="scroll"><table><thead><tr><th>课件中的数据路径</th><th>提供的监督</th><th>需要单独检查</th></tr></thead><tbody>
+<tr><td>FLAN 等任务模板</td><td>把分类、翻译、摘要等目标写成指令与答案。</td><td>固定答案格式和简短回答能否迁移到真实多轮对话。</td></tr>
+<tr><td>Self-Instruct、Alpaca、WizardLM</td><td>扩写问题或使用教师模型生成示范，便于控制任务分布。</td><td>虚构引用、风格重复、教师答案中的共性错误。</td></tr>
+<tr><td>OpenAssistant、分享的对话</td><td>保留人类提问方式、追问、纠正和不同回答。</td><td>用户自选分享、隐私、语言比例以及不同答者的风格。</td></tr>
+<tr><td>面向工具和特定能力的数据</td><td>监督格式、参数选择、调用后根据结果继续回答。</td><td>接口版本、调用有效性和答案是否依赖实际工具结果。</td></tr>
+</tbody></table></div>
+<p>同样是“更好地遵循请求”，简短直答、附带理由、避免虚构和适时拒答分别需要覆盖。偏好分数容易受条目符号、礼貌与篇幅影响，宜将执行正确性、事实正确性、风格、人类偏好分别测量。对拒答行为还要加入相似但适合回答的普通问题，报告误拒率。中期训练常在预训练后期调整语料配比，增加指令、数学、代码或长上下文数据；继续预训练、混合训练、专门 SFT 的界限取决于数据、损失掩码与学习率日程。</p>
+<p id="check-18"><strong>核查 · 学习新事实和幻觉。</strong> 第 20 页将 Gekhman 等研究标为 2023。对应论文初次提交于 2024 年。作者在闭卷问答中改变含有新知识的示范占比，观察到新知识样本拟合较慢，学会这些样本后，在其设置中幻觉倾向增加。因此“加入正确事实也可能伤害表现”有特定实验依据；检索增强、长期继续预训练或不同领域的任务需要各自验证。<a href="https://arxiv.org/abs/2405.05904">Gekhman 等，EMNLP 2024</a></p>
+<h2 id="s3">从成对偏好估计奖励</h2>
+<p>给同一 x 展示两条候选回答，让标注者选择更符合准则的一条。记录胜者 y<sub>w</sub> 和负者 y<sub>l</sub>，同时保留提示来源、候选模型、展示顺序和标注指南。评判比自己写出高质量回答容易，因而比较能补充 SFT。评分也继承标注人群、任务场景、语言和裁判的偏好。若用模型裁判，交换答案次序、比较长度相近的对、在人类标注的留出集测一致度，能揭示简单的替代信号。</p>
+<p>Bradley–Terry 模型把潜在奖励差映射为胜率：P(w ≻ l | x) = σ(r(x,w)−r(x,l))，σ(z)=1/(1+e<sup>−z</sup>)。两条奖励相差 ln 3 时胜率为 0.75，同时给它们加 100 分不改变胜率。因而偏好对只在同一问题内约束相对奖励。奖励模型可用胜者的负对数概率训练。若对同一提示产生多对，它们共享问题与候选；验证时按提示切分，避免把近似重复的判断当成独立证据。<a href="https://arxiv.org/abs/2203.02155">InstructGPT 方法与标注设置</a></p>
+<h2 id="s4">PPO 怎样使用奖励</h2>
+<p>冻结一个参考策略 π<sub>ref</sub>（常取 SFT 模型），优化期望目标 J = E<sub>y∼π</sub>[r(x,y)] − β KL(π(·|x) ‖ π<sub>ref</sub>(·|x))。β&gt;0 限制策略偏离参考分布的收益。序列对数概率是各输出 token 对数概率之和，因此可用每一步的 log π−log π<sub>ref</sub> 构造相应惩罚，完整回答结束后再加入学习到的奖励。采样策略 π<sub>old</sub> 用来产生这一轮回答与记录旧对数概率，它会更新；参考策略承担另一个角色。</p>
+<p>对采样到的动作，ρ = π<sub>θ</sub>(动作|前缀)/π<sub>old</sub>(动作|前缀)。给定优势 A，PPO 用 min(ρA, clip(ρ,1−ε,1+ε)A) 形成局部替代目标。例如 A&gt;0 时，再把 ρ 从 1.2 增大，在 ε=0.2 的裁剪项中已没有额外收益。实践中还要估计价值函数、管理训练与采样的版本、处理终止和截断。裁剪约束一次更新的激进程度，参考 KL 则表示长期目标中允许的分布偏移。<a href="https://arxiv.org/abs/1707.06347">PPO 原论文</a></p>
+<h2 id="s5">DPO 的推导与可检查的损失</h2>
+<p>对固定 x 先把所有回答概率当作自由变量，并要求总和为 1。对上述 J 加入归一化约束求驻点，得到 π*(y|x)=π<sub>ref</sub>(y|x)exp(r(x,y)/β)/Z(x)。反解得 r(x,y)=β log(π*/π<sub>ref</sub>)+β log Z(x)。同一 x 的胜者与负者作差时常数 Z 消失，便可直接把策略代入成对偏好似然。</p>
+<pre><code>d(w) = log πθ(w|x) − log πref(w|x)
+d(l) = log πθ(l|x) − log πref(l|x)
+L_DPO = −log σ(β [d(w) − d(l)])</code></pre>
+<p>这些是完整回答的 log 概率，原始 DPO 对输出 token 求和。实现时用稳定的 log-sigmoid，冻结参考模型，并确保两条回答共享相同提示、token 边界和截断策略。若当前策略刚好等于参考策略，每对损失均为 ln 2。胜者相对负者的对数优势已经很大时，这一对的梯度会衰减。该推导依赖偏好模型、参考分布的支持及理想化最优策略；有限数据、参数受限与覆盖不足会影响效果。<a href="https://arxiv.org/abs/2305.18290">Rafailov 等，DPO §4、式 (7)</a></p>
+<h2 id="s6">检查过度优化</h2>
+<p>固定奖励模型是一个可以被过度优化的近似目标。随着训练加强，代理奖励上升，独立质量指标可能下降。应保留不同题源的人工或程序评估，统计长度、拒答率、多次采样的多样性、与参考模型的 KL。Gao 等使用可控的合成设置、代理奖励模型和“金标准”模型研究这种分离，所以曲线可以说明机制，实验中的金标准分数也有其自身适用范围。策略经 RLHF 后仍然定义概率分布；第 64 页想提醒的是，偏好优化不再以拟合原始数据频率或保持置信度校准为目标。<a href="https://arxiv.org/abs/2210.10760">Gao 等，奖励过度优化实验</a></p>
+<details><summary>自测：DPO 中胜者自身的概率下降，是否一定说明这对样本的损失变大？</summary><p>要看负者的相对变化。若参考模型固定，胜者 log 概率下降 0.2、负者下降 1.0，胜负差反而上升 0.8，这对样本的 DPO 损失下降。监控时应同时画胜负两侧及它们的差，也需检查独立任务的生成质量。</p></details>
+<p>对应幻灯片第 9–30 页（示范数据与中期训练）、第 35–48 页（标注）、第 51–65 页（优化与失效）。<a href="https://www.youtube.com/watch?v=2oH6PWPrYFo&amp;t=1212s">20:12 回答风格与偏好</a> · <a href="../materials/lectures/lecture_15.pdf">第 15 讲原幻灯片</a></p>
+<h2 id="s7">对照幻灯片阅读</h2>
+<div class="scroll"><table><thead><tr><th>原件位置</th><th>阅读要点</th></tr></thead><tbody>
+<tr><th scope="row"><a href="../materials/lectures/lecture_15.pdf#page=1">第 1–8 页</a></th><td>确定后训练希望改变的行为。把给出示范与评价样本放到两种训练信号上，并看清公开配方有哪些未知项。</td></tr>
+<tr><th scope="row"><a href="../materials/lectures/lecture_15.pdf#page=9">第 9–18 页</a></th><td>按相同维度读 FLAN、Alpaca、OpenAssistant 与代码数据的真实样例。先比较格式、长度和覆盖，再看偏好指标是否因此波动。</td></tr>
+<tr><th scope="row"><a href="../materials/lectures/lecture_15.pdf#page=19">第 19–27 页</a></th><td>检查引用和基础模型尚不熟悉的事实。拒答数据的正例改善要与普通请求的误拒共同测量。</td></tr>
+<tr><th scope="row"><a href="../materials/lectures/lecture_15.pdf#page=28">第 28–34 页</a></th><td>从普通监督梯度到预训练后段混入高质量指令。能写出好答案与能从候选中认出好答案的成本不同，这解释了偏好对的价值。</td></tr>
+<tr><th scope="row"><a href="../materials/lectures/lecture_15.pdf#page=35">第 35–44 页</a></th><td>读标注指南、任务分发与人群构成。题目若在标注者间引发真实分歧，简单多数票会隐藏目标群体的差异。</td></tr>
+<tr><th scope="row"><a href="../materials/lectures/lecture_15.pdf#page=45">第 45–50 页</a></th><td>模型裁判与宪法式反馈可扩充标注。比较裁判与人的一致度时，逐题一致度和整组系统排名是不同统计量。</td></tr>
+<tr><th scope="row"><a href="../materials/lectures/lecture_15.pdf#page=51">第 51–54 页</a></th><td>把代理奖励、参考模型与当前策略对应到 PPO 图中；找出生成阶段和更新阶段各使用哪一个策略。</td></tr>
+<tr><th scope="row"><a href="../materials/lectures/lecture_15.pdf#page=55">第 55–61 页</a></th><td>沿第 56–57 页的公式消去配分函数，解释权重如何随偏好差变化。再看 SimPO、长度归一化和 PPO 比较，记录每个实验的数据与目标。</td></tr>
+<tr><th scope="row"><a href="../materials/lectures/lecture_15.pdf#page=62">第 62–65 页</a></th><td>对照代理奖励曲线和独立质量曲线。把熵下降、校准变化、能力变化分开测量。</td></tr></tbody></table></div>
+</article><nav class="pager"><a href="14.html">← 数据过滤、去重、混合与合成</a><a href="16.html">可验证奖励与推理强化学习 →</a></nav></main></body></html>

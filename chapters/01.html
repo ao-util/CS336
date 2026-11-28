@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/><title>课程全景与字节对编码 · CS336 中文讲义</title><link href="../assets/reader.css" rel="stylesheet"/></head><body><main class="reader"><nav class="crumb"><a href="../index.html">全课程目录</a></nav><p class="eyebrow">第 01 讲　/　3 月 30 日　/　Percy Liang</p><h1>课程全景与字节对编码</h1><div class="links"><a href="../originals/lecture_01.html">课堂演示 · 离线图文</a> <a href="../materials/lectures/lecture_01.py">讲义源码</a> <a href="../transcripts/01.html">带时间戳逐字稿</a> <a href="https://www.youtube.com/watch?v=JuoVZkPBiKk">官方回放</a></div><details class="toc"><summary>本页目录</summary><a href="#s1">从一段文本到一个训练样本</a><a href="#s2">字符、字节与词表</a><a href="#s3">手算一次 BPE 训练与编码</a><a href="#s4">用什么指标判断一次切分</a><a href="#s5">对照原文</a><a href="#s6">课堂代码逐段阅读</a></details><article><h2 id="s1">从一段文本到一个训练样本</h2>
+<p>模型拿到的是整数。假设句子被切成四个词元 <code>[a,b,c,d]</code>，训练时把 <code>[a,b,c]</code> 作为输入，把 <code>[b,c,d]</code> 作为标签。因果掩码使第一个位置只能用 a 预测 b，第二个位置能用 a、b 预测 c。给定开头符号后，整段文本的概率可按链式法则拆成各位置条件概率的乘积。取负对数，乘积就变成可逐位置相加的训练损失。</p>
+<p>课程沿着这条路径做五件事。先做可逆的分词器和可训练的模型，再测一次更新的算力和显存开销。小模型实验帮助决定大预算应分给参数还是训练数据；清洗、去重和混合决定这些 token 用在哪些文本上；监督微调和强化学习改变模型生成回答的行为。在固定算力下，只增加参数会挤占训练 token 的预算。课堂也提醒，跨尺度预测依赖经过小实验检验的训练方案。<a href="https://www.youtube.com/watch?v=JuoVZkPBiKk&amp;t=2859s">回放 47:39 · 如何理解缩放规律</a></p>
+<h2 id="s2">字符、字节与词表</h2>
+<div class="scroll"><table><thead><tr><th>切分单位</th><th>把「山A」送进模型</th><th>代价</th></tr></thead><tbody>
+<tr><td>Unicode 码点</td><td>两个整数，分别是 U+5C71、U+0041</td><td>常用字符和罕见字符都要有表示，一个视觉字符还可能由多个码点组成。</td></tr>
+<tr><td>UTF-8 字节</td><td>四个初始符号，十六进制 E5 B1 B1 41</td><td>基础词表只需 256 项。一段中文可能消耗较多位置。</td></tr>
+<tr><td>词或子词</td><td>取决于词表和规则，「山」可单独成为一个符号</td><td>按词查表会遇到新词；字节级子词能够退回到已有的短片段。</td></tr>
+</tbody></table></div>
+<p>字节级分词器先把文本编码为字节串，为每个 token 存一段字节。解码时先拼接全部字节，再做一次 UTF-8 解码。若把「山」的头两个字节与最后一个字节分给两个 token，单独解码任一片段都会失败。对可编码的 Unicode 文本做往返测试，还应覆盖前导空格、换行、组合音标和表情，这些内容在屏幕上不容易逐字核对。<a href="https://www.rfc-editor.org/rfc/rfc3629.html">RFC 3629 §3 · UTF-8 编码表</a></p>
+<h2 id="s3">手算一次 BPE 训练与编码</h2>
+<p>假设预分词后有三份 <code>aba</code>、两份 <code>ab</code>，每份是独立片段。初始相邻符号对的加权计数是 <code>(a,b)=5</code>、<code>(b,a)=3</code>。第一次合并给 <code>ab</code> 一个新 ID。语料变为三份 <code>[ab,a]</code>、两份 <code>[ab]</code>。第二次最频繁的对是 <code>(ab,a)</code>，于是得到 <code>aba</code>。每轮只合并同一片段内互不重叠的出现位置；例如 <code>aaa</code> 有两个相邻的 <code>aa</code>，从左向右实际只合并一次。</p>
+<p>此时编码新输入 <code>abab</code>，先执行学到的第一条规则，得到 <code>[ab,ab]</code>；第二条规则不能应用，编码完成。训练阶段需要全语料频数，应用阶段只需要固定的合并优先级。保存每个 ID 对应的原始字节、合并顺序和预分词规则，才可以在另一台机器复现编码。训练时若有并列最高频，要规定一致的平局规则。</p>
+<p>真实实现会把相同预分词块汇总为「内容、频数」，用频数加权更新相邻对。一次合并只改变新符号两侧的邻居，这使增量更新成为可能。文档结束符另有保留 ID，须先确定边界，避免把它的文本外观作为普通字符拆掉，或让普通合并横跨两篇文档。分块读取时也应保证未完成的 UTF-8 字符和预分词块能延续到下一块。<a href="../originals/lecture_01-code.html#L698">课件 · bpe_tokenizer 与 train_bpe</a></p>
+<h2 id="s4">用什么指标判断一次切分</h2>
+<p>设测试串含 U 个 UTF-8 字节，切出 T 个 token。U/T 表示「每 token 的平均字节数」。对固定文本，这个数变大，模型需要处理的位置就减少。它没有计入词表、ID 的实际存储位数或模型参数。长度为 T 的稠密注意力约有 T² 个位置对，词表大小 V 的输出投影却要为每个位置计算 V 个分数。扩大词表同时改变了两处成本，也改变了罕见词元能够获得的训练次数。</p>
+<p>例如在同一段 120 字节文本上，两个分词器切出 40 和 60 个 token，对应 3 和 2 字节/token。若各自模型在其规范切分下给整段相同的负对数似然 90 nats，按 token 平均会得到 2.25 和 1.50，按字节报告都为 90/(120 ln 2) ≈ 1.08 bits/byte。比较报告时要确认评估文本、文档边界和给开头的条件相同。</p>
+<h2 id="s5">对照原文</h2>
+<p id="check-1">课件把 BPE 的历史与今日的字节级做法放在一起。Sennrich 等的机器翻译论文 §3.2 从<strong>字符</strong>和词末标记开始，在词内学习合并。今天常见的字节级版本从 256 个字节开始，两者共享反复合并高频相邻对的思想。数字按几位切、空格归到哪个 token，则要查看具体编码的预分词规则。<a href="https://aclanthology.org/P16-1162.pdf">Sennrich 等，2016，§3.2</a> · <a href="https://github.com/openai/tiktoken/blob/main/tiktoken_ext/openai_public.py">tiktoken 各编码的正则及词表定义</a> · <a href="https://www.youtube.com/watch?v=JuoVZkPBiKk&amp;t=4310s">回放 1:11:50 · BPE</a></p>
+<details><summary>自测 · 同一个词的开头为什么会有两个 ID？</summary><p>在一些预分词规则里，词前的空格属于这个片段，BPE 能把空格和后续字母一起合并。句首没有空格，对应的字节串不同。可分别编码「cat」和「 cat」，查看每个 token 的字节，再验证解码能保留空格。</p></details>
+<details><summary>自测 · 一个 token 包含无效 UTF-8 字节片段，是否该丢弃？</summary><p>应保留其原始字节。这个片段可能和相邻 token 合起来才构成完整字符。若任意生成的 token 序列拼起来仍不合法，再根据解码接口约定报错或替换。</p></details>
+<h2 id="s6">课堂代码逐段阅读</h2>
+<div class="scroll"><table><thead><tr><th>源文件行号</th><th>阅读要点</th></tr></thead><tbody>
+<tr><td><a href="../originals/lecture_01-code.html#L37">37–125</a></td><td><strong>开场与动机。</strong>从“能调用语言模型”推进到“能决定下一笔算力花在哪里”。接口使用、组装训练代码以及能解释性能差异的受控实验是三种不同的能力。</td></tr>
+<tr><td><a href="../originals/lecture_01-code.html#L126">126–255</a></td><td><strong>开放模型、讲课方式与作业。</strong>读一份开放模型发布材料时，分别查权重、数据、训练代码和实验过程；可下载权重只满足其中一项。课件的代码游览方式允许沿函数调用查看实际值。</td></tr>
+<tr><td><a href="../originals/lecture_01-code.html#L256">256–376</a></td><td><strong>从分词到架构、系统。</strong>拿一段文本走完编码、打分、损失计算和更新，分别记录形状、参数和搬运量，再思考如何用 kernel 融合与多卡并行减少浪费。</td></tr>
+<tr><td><a href="../originals/lecture_01-code.html#L377">377–483</a></td><td><strong>缩放、数据、对齐。</strong>等 FLOPs 实验同时改变参数与 token 数；网页中的导航文本、重复文档和领域比例改变训练分布。偏好对与能自动核验的答案提供不同的训练信号。</td></tr>
+<tr><td><a href="../originals/lecture_01-code.html#L484">484–578</a></td><td><strong>Tokenizer 接口和合并。</strong>区分 ID、可变长字节串及有顺序的合并规则。把分词和模型独立测试，能把训练语料的编码问题提前暴露。</td></tr>
+<tr><td><a href="../originals/lecture_01-code.html#L579">579–697</a></td><td><strong>对照字符、字节和单词。</strong>在相同的原始文本上比较往返、词表与字节/token。字符示例中用最大 ID 加一估计的是该编号方案所需容量的下界。</td></tr>
+<tr><td><a href="../originals/lecture_01-code.html#L698">698–760</a></td><td><strong>BPE 的训练与应用。</strong>先检查一轮所有相邻对，再看选中一对后实际消失了哪些邻居。预分词与特殊符号是从课堂演示走到作业数据时增加的边界。</td></tr>
+</tbody></table></div>
+</article><nav class="pager"><span></span><a href="02.html">张量、计算量与显存 →</a></nav></main></body></html>

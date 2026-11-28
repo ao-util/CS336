@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/><title>注意力替代方案与混合专家 · CS336 中文讲义</title><link href="../assets/reader.css" rel="stylesheet"/></head><body><main class="reader"><nav class="crumb"><a href="../index.html">全课程目录</a></nav><p class="eyebrow">第 04 讲　/　4 月 8 日　/　Tatsunori Hashimoto</p><h1>注意力替代方案与混合专家</h1><div class="links"><a href="../materials/lectures/lecture_04.pdf">幻灯片 PDF</a> <a href="../transcripts/04.html">带时间戳逐字稿</a> <a href="https://www.youtube.com/watch?v=cKSwj_qZ8Jg">官方回放</a></div><details class="toc"><summary>本页目录</summary><a href="#s1">改变长序列的计算顺序</a><a href="#s2">旧信息何时应该被覆盖</a><a href="#s3">专家混合如何把参数与计算分开</a><a href="#s4">专家负载如何获得训练信号</a><a href="#s5">核查 · DeepSeek-V3 的专家数</a><a href="#s6">幻灯片逐段阅读</a></details><article><h2 id="s1">改变长序列的计算顺序</h2>
+<p>稠密注意力先形成所有位置对的分数，再按行归一化。若去掉 softmax，把查询、键、值排成 Q、K、V，结合律允许把 (QKᵀ)V 改写成 Q(KᵀV)。左式会形成 n×n 矩阵；右式的中间量只有 d<sub>k</sub>×d<sub>v</sub>。在特征宽度固定时，整段计算随 n 线性增长。原模型行 softmax 依赖每个查询和所有可见键，此时不能直接套用结合律。</p>
+<p>为满足自回归条件，用前缀状态代替整段和。设 φ 为将输入变到 r 维的非负特征映射，从零初始化，逐 token 更新 S<sub>t</sub>=S<sub>t−1</sub>+φ(k<sub>t</sub>)v<sub>t</sub>ᵀ 和 z<sub>t</sub>=z<sub>t−1</sub>+φ(k<sub>t</sub>)。输出是 [φ(q<sub>t</sub>)ᵀS<sub>t</sub>]/[φ(q<sub>t</sub>)ᵀz<sub>t</sub>]，分母需要防止为零。这等于按所选内核相似度对前缀值求加权平均。若所有映射都恒为 1，看到的值依次为 4、10，则第二步 S=14、z=2、输出 7；不同历史序列可能导出同一状态。<a href="https://proceedings.mlr.press/v119/katharopoulos20a.html">Katharopoulos 等，ICML 2020，§3</a> · <a href="https://www.youtube.com/watch?v=cKSwj_qZ8Jg&amp;t=1285s">回放 21:25 · 哪一步是等价变形</a></p>
+<h2 id="s2">旧信息何时应该被覆盖</h2>
+<p>纯累加状态会不断写入信息。一个改动是给旧状态乘输入决定的衰减门 γ<sub>t</sub>，从而按数据选择遗忘速度。进一步，若状态 S 已经给键 k 预测了值 kᵀS，写入时只沿 k 方向修正「目标值减预测值」的差。令 S′=γS，单位长度的 k 对应更新 S←S′+βk(vᵀ−kᵀS′)。当 β=1 时新状态对 k 的读出恰为 vᵀ；正交方向只经历整体衰减。Mamba-2 的状态空间对偶与 Gated DeltaNet 提供了不同的高效训练算法。上式用于解释单头写入，完整网络还包含投影及其它门控。<a href="https://arxiv.org/abs/2405.21060">Dao 与 Gu，Mamba-2</a> · <a href="https://arxiv.org/abs/2412.06464">Yang 等，Gated Delta Networks</a></p>
+<p>保留完整的 KV 支持针对每个历史位置的检索，代价随上下文增长；固定状态把历史压缩在有限的通道中。混合模型可穿插状态层和全注意力层。另一条路线先用较轻的索引器找到候选位置，再在候选中做注意力。候选数量、索引器开销、内存访问是否规则、遗漏关键位置的频率，都会影响最终速度和质量。<a href="../materials/lectures/lecture_04.pdf">课件第 2–13 页</a></p>
+<h2 id="s3">专家混合如何把参数与计算分开</h2>
+<p>把普通前馈层换成 E 个独立的 FFN 专家。路由器给每个 token x 算出 E 个分数，选中集合 A(x)，再用路由权重把这些专家的输出相加。若每个专家占 P 个参数、每次选 k 个，专家权重的存储是 EP，每个 token 对专家的主体计算则与 kP 成正比。残差、注意力、共享专家和路由器本身仍需另外计数。</p>
+<p>举例说，四个专家和三个 token 的 top-1 路由结果是 [2,2,0]。实际执行先把前两个 token 聚到专家 2、第三个送给专家 0，各自做批量 FFN，再按原位置散回。若专家分布在多台设备上，分发和回收都会产生通信。两个没有收到 token 的专家依然占存储空间；最忙的设备可能拖慢整批。按每专家容量预分配可以简化执行，但超额时要选定补发、丢弃专家分支或其他明确策略。</p>
+<div class="scroll"><table><thead><tr><th>路由设计</th><th>直接结果</th><th>要验证的现象</th></tr></thead><tbody>
+<tr><td>Token-choice top-k</td><td>每个 token 自选 k 个专家</td><td>各专家接收量的长尾，过载比例</td></tr>
+<tr><td>Expert-choice</td><td>每个专家选自己最匹配的一批 token</td><td>同一 token 获选次数可能不同</td></tr>
+<tr><td>共享 + 细粒度专家</td><td>共享部分每次运行，剩余预算用于较窄的路由专家</td><td>在相同激活 FLOPs 下测质量与通信成本</td></tr>
+</tbody></table></div>
+<h2 id="s4">专家负载如何获得训练信号</h2>
+<p>离散 top-k 的索引选择本身几乎处处不提供普通梯度。被选专家的输出和用于加权的连续门值仍可反传，具体梯度取决于门值的归一化方式。训练初期若少数专家偶然得分高，接到更多 token 便有更多学习机会，偏好可能自我强化。Switch 的 top-1 平衡项形如 αEΣᵢ fᵢpᵢ，其中 fᵢ 是分到专家 i 的 token 比例，pᵢ 是全批对它的平均路由概率。把离散 fᵢ 视作常量，过度使用的专家在连续概率项上受到更大惩罚。<a href="https://www.jmlr.org/papers/v23/21-0998.html">Fedus 等，Switch Transformers §2</a></p>
+<p>还可用每专家的动态偏置影响下次选谁，给过载专家降分、给闲置专家升分。要区分「选择时的分数」和「组合输出时的权重」；在 DeepSeek-V3 中，偏置作用在选择步骤。训练日志可同时记录每专家 token 数、路由分数范围、各设备负荷以及跨节点通信量。小规模微调时还要检查哪些专家获得了足够的训练数据。已有稠密模型可复制 FFN 初始化多个专家后再继续训练，这叫稀疏化再训练（upcycling）。</p>
+<h2 id="s5">核查 · DeepSeek-V3 的专家数</h2>
+<p id="check-4">课件第 56 页把细粒度专家数写成 258，同页标题下的小字还写作 V2。DeepSeek-V3 技术报告 §4.2 给出的 V3 配置是<strong>每个 MoE 层有 256 个路由专家和 1 个共享专家，每 token 激活 8 个路由专家</strong>。前三层使用稠密 FFN。报告的 671B 总参数和 37B 激活参数是模型级数字，无法用 8/256 直接换算。此外，§2.1.2 表明其主要平衡机制使用动态偏置，仍附加了较弱的序列级平衡损失。<a href="https://arxiv.org/html/2412.19437v2#S4.SS2">V3 报告 §4.2 配置</a> · <a href="https://arxiv.org/html/2412.19437v2#S2.SS1.SSS2">§2.1.2 路由与平衡</a> · <a href="../materials/lectures/lecture_04.pdf">课堂材料第 42、56 页</a></p>
+<p>同一模型还用 MLA 压缩每位置的 KV 表示，并另存与位置有关的部分以支持 RoPE；这项设计减少解码缓存。多 token 预测为训练添加额外的后续位置监督。两种技术可以和 MoE 独立分析，分别改变缓存表示与训练目标。<a href="https://arxiv.org/abs/2405.04434">DeepSeek-V2 技术报告</a> · <a href="https://arxiv.org/html/2412.19437v2#S2.SS2">V3 报告 §2.2</a></p>
+<details><summary>自测 · 若四个专家均匀路由，Switch 平衡项为何通常非零？</summary><p>均匀时 fᵢ=pᵢ=1/4，代入 α×4×4×(1/4)² 得 α。损失的绝对零点可平移；更有诊断价值的是路由分布与实际训练目标的变化。</p></details>
+<details><summary>自测 · 线性注意力把整段 KᵀV 缓存给所有位置，训练时会发生什么？</summary><p>早期查询会读到未来的值，造成信息泄漏。每个位置必须用自己的前缀状态；并行实现也要在数学上保留这个因果约束。</p></details>
+<h2 id="s6">幻灯片逐段阅读</h2>
+<div class="scroll"><table><thead><tr><th>PDF 页码</th><th>阅读要点</th></tr></thead><tbody>
+<tr><td><a href="../materials/lectures/lecture_04.pdf#page=1">1–5</a></td><td><strong>长上下文与线性注意力。</strong>对照稠密、局部、并行核优化与线性替代；把矩阵重排写成递推状态时，先说明是否需要因果掩码以及分母。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_04.pdf#page=6">6–11</a></td><td><strong>衰减门、Delta 规则与混合实例。</strong>比较 MiniMax、Nemotron 与 Qwen 的混合层做法。门控制保留比例，Delta 规则定向修改关联；比较混合比例应兼顾检索指标、任务长度和稠密层成本。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_04.pdf#page=12">12–13</a></td><td><strong>稀疏索引。</strong>在昂贵注意力前用较轻的索引器选候选，再做精确候选打分；候选选择的读写和遗漏率会决定收益。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_04.pdf#page=14">14–25</a></td><td><strong>条件计算的证据与成本。</strong>稀疏专家通常替换前馈层，相同激活计算下可用更大参数库。区分在相同 FLOPs、相同设备数和相同时间内的比较，跨节点通信可能使排序改变。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_04.pdf#page=26">26–35</a></td><td><strong>选择者、Top-k 与专家粒度。</strong>逐次对照 token 选专家、专家选 token 和基于哈希的固定分派。细粒度专家让固定激活预算下可组合更多路径；共享专家的收益须看具体消融。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_04.pdf#page=36">36–43</a></td><td><strong>可训练路由与负载。</strong>有噪声的门、策略梯度、平衡辅助损失、动态路由偏置处理不同问题。检查实际容量使用率，可区分专家塌缩与单纯分数尺度偏大。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_04.pdf#page=44">44–50</a></td><td><strong>硬件代价、批相关性和稳定性。</strong>分派数据再回收结果常需要两轮跨设备交换。若实现会丢弃超额 token，一个请求可能因同批其他请求占用专家而变化；路由 z-loss 针对分数尺度，小数据微调还得监控过拟合。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_04.pdf#page=51">51–53</a></td><td><strong>从稠密模型继续训练。</strong>把已有 FFN 复制给多个专家可提供共同初值；路由器和后续数据逐渐打破对称，让不同专家走向不同更新。</td></tr>
+<tr><td><a href="../materials/lectures/lecture_04.pdf#page=54">54–60</a></td><td><strong>DeepSeek 架构实例。</strong>逐项比较总参数、每 token 激活参数、共享与路由专家、设备限制、KV 潜变量压缩和额外预测头。多 token 预测能给训练添加监督，部署时可选择如何利用附加模块。</td></tr>
+</tbody></table></div>
+</article><nav class="pager"><a href="03.html">← Transformer 架构与超参数</a><a href="05.html">GPU、TPU 与内存层次 →</a></nav></main></body></html>

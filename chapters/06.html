@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/><title>GPU 内核、Triton 与编译 · CS336 中文讲义</title><link href="../assets/reader.css" rel="stylesheet"/></head><body><main class="reader"><nav class="crumb"><a href="../index.html">全课程目录</a></nav><p class="eyebrow">第 06 讲　/　4 月 15 日　/　Percy Liang</p><h1>GPU 内核、Triton 与编译</h1><div class="links"><a href="../originals/lecture_06.html">课堂演示 · 离线图文</a> <a href="../materials/lectures/lecture_06.py">讲义源码</a> <a href="../transcripts/06.html">带时间戳逐字稿</a> <a href="https://www.youtube.com/watch?v=xnDHaNUvHBg">官方回放</a></div><details class="toc"><summary>本页目录</summary><a href="#s1">先回答「慢在哪里」</a><a href="#s2">从逐元素 GELU 看到融合边界</a><a href="#s3">逐行 softmax 的搬运账本</a><a href="#s4">怎样给归约补齐边界</a><a href="#s5">二维 tile、步长与融合写回</a><a href="#s6">为自定义核设计可解释的实验</a><a href="#s7">课堂代码逐段阅读</a></details><article><h2 id="s1">先回答「慢在哪里」</h2>
+<p>假设要加速一次训练更新。先选定可比较的单位，例如稳态每步毫秒或每秒有效 token 数。把加载批次、前向、反向、优化器更新分别测量，判断改某个算子最多能节省多少。如果算子只占总时间的 10%，即使把它加速两倍，整步耗时也只从 1 降至 0.95。微基准与端到端测量各自回答一个问题。</p>
+<p>CUDA 默认异步提交工作。只用 CPU 时钟包住一次 GPU 调用，可能主要测到排队时间。课堂先预热并同步，再在待测操作两侧把 CUDA event 记录到同一执行流，等待结束事件后读取时间差。首次编译、内存分配如果是目标场景的一部分，要另测冷启动。用 profiler 看实际启动了哪些核、调用次数和时间线；调试器或 profiler 本身有额外开销，报告稳态速度时用单独的计时运行。<a href="../originals/lecture_06-code.html#L180">课件 · benchmark 与 profile</a> · <a href="https://www.youtube.com/watch?v=xnDHaNUvHBg&amp;t=1501s">回放 25:01 · GPU 同步与计时</a></p>
+<h2 id="s2">从逐元素 GELU 看到融合边界</h2>
+<p>同一个数学表达式，可以被实现成多次逐元素 PyTorch 调用、一个内置核、一个编译生成的核或手写 Triton 核。假设每次操作都独立读写全局内存，形成三个中间向量就带来多轮写回与重读。把同一元素的整串运算放入同一个 program，可将中间量留在片上。课堂比较 GELU 时，还需对齐精确公式和 tanh 近似，否则速度表背后比较的函数已经不同。</p>
+<p>Triton 程序按块描述索引和计算。对长度 N 的连续数组，若每块处理 K 项，program p 负责下标 pK 到 pK+K−1；grid 大小是 ⌈N/K⌉，最后一个块把越过 N 的 lane 掩住。<code>tl.arange</code> 返回块内的逻辑偏移，具体分给多少线程和寄存器由编译器布局决定。一个逻辑元素、一个物理线程和一个 program 分别属于不同层次。</p>
+<h2 id="s3">逐行 softmax 的搬运账本</h2>
+<p>设输入是 M 行 N 列。逐行最大值是为了抵消指数的上溢；得到行内最大的指数为 1，归一化结果保持不变。若所有真实位置都被掩成 −∞，要预先决定空行语义，直接计算 −∞−(−∞) 将得到未定义的浮点结果。</p>
+<div class="scroll"><table><thead><tr><th>逐步实现</th><th>读出的元素</th><th>写出的元素</th></tr></thead><tbody>
+<tr><td>按行求最大值</td><td>MN</td><td>M</td></tr>
+<tr><td>输入减行最大值</td><td>MN+M</td><td>MN</td></tr>
+<tr><td>指数</td><td>MN</td><td>MN</td></tr>
+<tr><td>按行求和</td><td>MN</td><td>M</td></tr>
+<tr><td>概率归一化</td><td>MN+M</td><td>MN</td></tr></tbody></table></div>
+<p id="check-8"><strong>勘误。</strong>计及减最大值和除分母各读取一次行向量，合计为 <strong>5MN+2M 次读取、3MN+2M 次写入</strong>。课件 <code>naive_softmax()</code> 的总数注释将读取写成 5MN+M。按 Triton 教程的这种逻辑计数，融合实现可把主项约 8MN 次读写降到 2MN；这个四倍比值比较的是搬运量，真实 HBM 事务还受缓存、广播和调度影响。<a href="../originals/lecture_06-code.html#L420">课件代码原位置</a> · <a href="https://triton-lang.org/main/getting-started/tutorials/02-fused-softmax.html">Triton 官方 Fused Softmax 教程</a></p>
+<h2 id="s4">怎样给归约补齐边界</h2>
+<p>若一行能装入一个程序块，每个 program 可独立完成该行的加载、取最大值、指数、求和、除法和写回。设 N=5，逻辑块宽 8。最大值归约时把第 5、6、7 号无效 lane 填成 −∞，其指数随后为 0，不影响分母；写回仅允许前五项。若直接给无效 lane 填 0，真实输入均为负值时会改变最大值，若它们再参与指数求和，更会凭空增加概率质量。</p>
+<p>对一行很长的求和运算，可以让程序依次载入列块，对应 lane 先各自累加，再对 lane 做一次归约。例如行 [1,2,3,4,5]，块宽 2 时得到 (1+3+5, 2+4+0)=(9,6)，总和 15。若把列块分给多个独立 program，还需第二阶段归约等协调机制。较长的 softmax 也能按块合并最大值和指数和；若只存归一化统计量，最终写出每项概率时通常还要再读输入。</p>
+<h2 id="s5">二维 tile、步长与融合写回</h2>
+<p>矩阵乘 C=AB 为每个 program 分配一块输出，沿共同的 K 维循环读取 A 的行块和 B 的列块，执行局部点积、在较高精度的累加器里叠加。整个 K 维处理完毕，再执行 ReLU 等逐元素运算，最后一次写回输出。对输入 A 的指针偏移应为 row×stride<sub>row</sub> + col×stride<sub>col</sub>。K 维尾部两边的读入均按零填充，M、N 的尾部则屏蔽越界写。</p>
+<p>课件的 <code>triton_softmax_kernel</code> 收到行步长，但其指针直接加列下标，等价于假定列步长为 1。一个转置视图即使 shape 与目标一致，也可能不满足该条件。若把示例接入支持任意布局的 API，要显式检查布局、复制成列连续输入，或同时传递列步长。矩阵乘包装函数则显式要求连续张量。<a href="../originals/lecture_06-code.html#L464">课件 softmax 索引</a> · <a href="../originals/lecture_06-code.html#L637">课件 matmul 的二维步长和掩码</a></p>
+<h2 id="s6">为自定义核设计可解释的实验</h2>
+<ol><li>先用高精度参考实现验证结果。选至少一个不能整除块大小的形状，覆盖单元素行、负数、幅值很大的有限数、非方阵和不同 dtype。按接口决定是否覆盖非连续视图。</li><li>分清比较对象。对比独立逐算子、库内置、编译融合和手写实现时，固定输入、近似模式、设备、精度、预热和计时范围。保留可描述波动的重复测量。</li><li>在同一张表列出核数、耗时、估计字节数与有效带宽。若已接近可达到的带宽，优化算术指令通常收益很小；若时间线有明显空隙，检查 CPU 提交和数据依赖。</li><li>再把核放回整步程序，复测 tokens/s 与峰值显存。整步只提高几个百分点可能正好符合该算子原先占用的时间。</li></ol>
+<details><summary>自测 · GEMM 的 K 维有两个 tile，在哪一步做 ReLU？</summary><p>要在两块的贡献加完后。若第一块贡献 −3、第二块贡献 2，正确结果 ReLU(−3+2)=0，提前对两块各取 ReLU 再相加会得到 2。</p></details>
+<details><summary>自测 · 用什么小输入能发现把 padding 当成真实列的错误？</summary><p>选一行三个相同的 −2，取块宽 4。三个真实概率都应为 1/3 且和为 1。若第四个 lane 被当成真实的 0 一起做 softmax，写回的前三项之和就会小于 1。</p></details>
+<h2 id="s7">课堂代码逐段阅读</h2>
+<div class="scroll"><table><thead><tr><th>源文件行号</th><th>阅读要点</th></tr></thead><tbody>
+<tr><td><a href="../originals/lecture_06-code.html#L13">13–144</a></td><td><strong>硬件回顾。</strong>warp 占用率描述活跃 warps 相对上限的比例；共享内存中同一 bank 的不同地址可能引发串行化。调整行距或交错地址布局能改变 bank 映射，HBM 的访问合并是另一层问题。</td></tr>
+<tr><td><a href="../originals/lecture_06-code.html#L145">145–262</a></td><td><strong>benchmark 与 profiler。</strong>时间测量确定总差异，时间线定位对应的核或间隙。动态编译和第一次缓存填充应按冷启动、稳态两种用途分别报告。</td></tr>
+<tr><td><a href="../originals/lecture_06-code.html#L263">263–392</a></td><td><strong>GELU 与 Triton 线程块。</strong>对照逐步求值、内置实现和编译器融合。把 program id 乘块宽得到起点，用掩码覆盖最后一块的越界项，再检验数值容差。</td></tr>
+<tr><td><a href="../originals/lecture_06-code.html#L393">393–487</a></td><td><strong>单块逐行 softmax。</strong>一行内最大值和分母可在片上归约。尝试 N 刚好是二次幂和比二次幂大一的两种形状，比较有效通道比例和资源压力。</td></tr>
+<tr><td><a href="../originals/lecture_06-code.html#L488">488–538</a></td><td><strong>跨 tile 行和。</strong>沿长行分段，先在块内所有 lane 各自累加，再做一次归约。精度取决于累加 dtype、求和顺序与最后写回类型。</td></tr>
+<tr><td><a href="../originals/lecture_06-code.html#L539">539–679</a></td><td><strong>矩阵乘和 ReLU 融合。</strong>用两个 program id 选择输出块；把 K 分为多个子问题并累加，随后才加激活。检查每个尾块的 mask 意义。</td></tr>
+<tr><td><a href="../originals/lecture_06-code.html#L680">680–740</a></td><td><strong>操作包装、参考函数与 PTX。</strong>对照参考算子测误差，再看生成的 PTX 是否体现预期指令。PTX 是虚拟指令集，最终硬件指令还会经过编译。</td></tr>
+</tbody></table></div>
+</article><nav class="pager"><a href="05.html">← GPU、TPU 与内存层次</a><a href="07.html">集合通信与并行训练 →</a></nav></main></body></html>

@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/><title>预训练语料的来源 · CS336 中文讲义</title><link href="../assets/reader.css" rel="stylesheet"/></head><body><main class="reader"><nav class="crumb"><a href="../index.html">全课程目录</a></nav><p class="eyebrow">第 13 讲　/　5 月 11 日　/　Percy Liang</p><h1>预训练语料的来源</h1><div class="links"><a href="../originals/lecture_13.html">课堂演示 · 离线图文</a> <a href="../materials/lectures/lecture_13.py">讲义源码</a> <a href="../transcripts/13.html">带时间戳逐字稿</a> <a href="https://www.youtube.com/watch?v=-qm0ln33G24">官方回放</a></div><details class="toc"><summary>本页目录</summary><a href="#s1">从在线服务到可以复现的样本</a><a href="#s2">几代语料的选择方法</a><a href="#s3">算一算训练真正使用了多少数据</a><a href="#s4">数据沿途的权利与质量信息</a><a href="#s5">动手检查一批文档</a><a href="#s6">对照Python 课件阅读</a></details><article><p>假设有人交给你 1 TB 网页存档，要你训练一个能读技术手册的模型。第一步是从存档里抽一篇手册，看正文、表格、公式、更新时间和许可还剩下什么。即使模型和算力固定，这几个字段也会决定它有机会学到哪些知识。本讲沿着一个训练样本的来路，比较真实数据集如何选择这些信息。</p>
+<h2 id="s1">从在线服务到可以复现的样本</h2>
+<p>一个 URL 指向会变化的服务。爬虫从一组种子 URL 出发，按优先级访问页面，把新发现的链接加入队列，并控制对同一站点的请求频率。登录、动态页面、语言和链接密度都会影响覆盖范围。每次抓到的是某个时刻的响应，同一文章可能同时出现在镜像、打印版和新闻聚合页。如果爬虫只保存最终纯文本，之后很难判断模型为何反复读到某句话。</p>
+<p>Common Crawl 把这些中间结果做成快照。WARC 能保存请求、响应及元数据，可重新解析 HTML。WAT 提供派生元数据，例如链接。WET 提供已抽取的文本。假设一张网页表格写着“型号 A：16 GB；型号 B：32 GB”，丢掉行列对应关系后，四个词还在，事实关系却可能颠倒。WET 适合快速试验，WARC 则允许回到原始表格修正抽取。应保存快照编号、记录标识和抽取器版本。<a href="https://commoncrawl.org/get-started">Common Crawl 的文件格式和索引</a></p>
+<div class="scroll"><table><thead><tr><th>来源</th><th>应该保留的结构</th><th>选择会带来的偏差</th></tr></thead><tbody>
+<tr><td>百科全书</td><td>页面、章节、引用、修订时间、语言版本</td><td>擅长解释被收录的概念；缺少未达到收录门槛的地方知识和对话。</td></tr>
+<tr><td>代码仓库</td><td>提交、文件路径、依赖、许可、讨论和补丁的关联</td><td>热门项目有大量派生仓库。独立抽文件会割裂定义与调用，同一实现也可能被重复计权。</td></tr>
+<tr><td>论文与书籍</td><td>公式、图注、章序、作者和版本</td><td>长距离论证很有价值。PDF 文本顺序、LaTeX 宏或残缺公式可能使一句话失真。</td></tr>
+<tr><td>问答论坛</td><td>题目、回答、评分、时间及后续修订</td><td>高票包含可用性和曝光度信号。后来的修订可能改变正确答案。</td></tr>
+</tbody></table></div>
+<h2 id="s2">几代语料的选择方法</h2>
+<p><strong>从人工圈定领域，到借用用户的选择。</strong> BERT 使用图书与英文维基百科，完整文档提供跨句上下文。GPT-2 的 WebText 把 Reddit 用户指向的外链及投票当成筛选信号：训练文本来自外链正文，投票发生在另一处。这既节省标注，也继承该社区的兴趣、语言和时间分布。把模型用在技术手册上，首先需要测量这些来源中技术文本的比例与类型。<a href="https://arxiv.org/abs/1810.04805">BERT §3.1</a> · <a href="https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf">GPT-2 §2.1</a></p>
+<p><strong>从全网快照中筛选。</strong> CCNet 用目标语言及百科语体的统计模型给文档排序；T5 的 C4 通过语言、句末标点、长度等规则构建英文文本集。两者都能减少网页垃圾，却会以不同的方式删掉有用内容，例如短问答或带代码的教程。GPT-3 进一步用分类器挑选与参考语料相似的 Common Crawl 文档，然后提高某些小来源的采样概率。这把“哪些文档入库”和“模型实际读几遍”拆成两个设计变量。<a href="https://arxiv.org/abs/1911.00359">CCNet</a> · <a href="https://arxiv.org/abs/1910.10683">T5 §2.2</a></p>
+<p><strong>拼接专业来源，或持续打磨网页。</strong> The Pile 把网页、书籍、论文、代码、问答等分成 22 个成分。Gopher 的 MassiveText 与 LLaMA 也使用多来源配方。RefinedWeb 与 FineWeb 探索仅用大规模网页、通过正文抽取、过滤和去重能够走多远。Dolma 同时公开多来源语料和处理方法。DCLM 把语料池、训练配置和评估配套，允许研究者仅替换过滤方法再比较。Nemotron-CC 进一步用模型改写或扩展部分文档。针对代码的 The Stack 关注许可证识别、派生仓库和重复文件。比较这些项目时，要同时看开放了权重、清单、处理程序还是实际文本，四者支持的复现程度不同。<a href="https://arxiv.org/abs/2101.00027">The Pile</a> · <a href="https://arxiv.org/abs/2306.01116">RefinedWeb</a> · <a href="https://arxiv.org/abs/2402.00159">Dolma</a> · <a href="https://arxiv.org/abs/2406.11794">DCLM</a></p>
+<figure><img alt="DCLM 比较不同网页文本抽取方法对训练结果的影响" loading="lazy" src="../materials/lectures/images/dclm-wet.png" style="max-width:100%;height:auto"/><figcaption>课件引用的 DCLM 对照。读表时先固定模型和训练预算，再比较抽取器对应的指标。原文中的实验配置限定了结论的适用范围。</figcaption></figure>
+<h2 id="s3">算一算训练真正使用了多少数据</h2>
+<p>用 D 表示一次遍历语料的 token 数，用 T 表示训练预算，用 w 表示某来源占训练 token 的比例。这个来源的期望遍历次数是 wT/D。原始盘占用的 GB、抽取后字节数、分词后的 token 数和优化器见到的 token 数，都要分别报告。还要记录分词器版本，中文文本和代码的字节/token 比可能差很多。</p>
+<p id="check-15"><strong>核查 · GPT-3 的 570 GB。</strong> 课件 <code>gpt3()</code> 在列出全部来源后给出 570 GB、约 4000 亿 token。原论文 §2.2 把 570 GB 明确归给过滤后的 Common Crawl。表 2.2 中此来源约 4100 亿 token，五个来源的库存合计约 4990 亿，训练预算为 3000 亿。假设抽取 60% 的训练 token 来自该网页源，期望遍历次数为 0.60 × 3000/4100 ≈ 0.44，与表中一致。<a href="https://arxiv.org/html/2005.14165#S2.SS2">Brown 等，§2.2、表 2.2</a></p>
+<h2 id="s4">数据沿途的权利与质量信息</h2>
+<p>工程上可以为每个来源保存取得方式、日期、适用的条款和许可、原始作品的归属信息。作品许可、平台的访问条款、语料集合本身的许可各有适用对象。遇到转载网页，优先查原作者标注。Common Pile 的做法是围绕公有领域与开放许可来源整理语料，并记录各来源；这提供了另一种可以实际研究的采样范围。<a href="https://arxiv.org/abs/2506.05209">The Common Pile v0.1</a></p>
+<p id="check-16"><strong>勘误 · 美国版权期限。</strong> 课件 <code>copyright()</code> 将期限概括成 75 年。美国版权局给出的现代一般规则是，1978 年起创作的个人作品通常持续至作者去世后 70 年；雇佣作品以及某些匿名、笔名作品通常取首次发表后 95 年或创作后 120 年中先到期的期限。更早作品需要结合发表时间等资料判断。只用“网页发布年份 + 75”筛选公有领域文本，会把仍受保护的作品标错。<a href="https://www.copyright.gov/help/faq/faq-duration.html">美国版权局，保护期限 FAQ</a></p>
+<h2 id="s5">动手检查一批文档</h2>
+<ol><li>从每一来源独立抽取样本，既按篇数抽一次，也按 token 数加权抽一次。前者容易暴露大量短垃圾页，后者说明训练时常看到什么。</li><li>在同一记录中比较原始页面、抽取结果和模型分词。标注页眉混入、表格错列、代码缩进损失、跨页断句，并保存一个可复查的原始记录 ID。</li><li>把来源计数、保留率、token 库存、采样权重和预计遍历次数列在同一张表。按文档簇或项目划分验证集，防止同一手册的两个版本分居训练与验证。</li></ol>
+<details><summary>自测：一个只有 20 亿 token 的代码库占 1000 亿 token 训练预算的 10%，实际意味着什么？</summary><p>模型期望读到该库 100 亿 token，相当于约 5 遍。若一半库存又是同一项目的派生文件，热门实现的有效曝光可能更高。为判断价值，可以保持总训练预算不变，对比去重前后、不同采样权重下的未见项目损失与代码任务表现。</p></details>
+<p>回看课堂的 Common Crawl 讨论与 The Pile 案例。源码中可按 <code>common_crawl()</code>、<code>gpt3()</code>、<code>common_pile()</code> 定位相应段落。<a href="https://www.youtube.com/watch?v=-qm0ln33G24&amp;t=1960s">32:40 网页档案</a> · <a href="https://www.youtube.com/watch?v=-qm0ln33G24&amp;t=3254s">54:14 多来源语料</a> · <a href="https://cs336.stanford.edu/lectures/?trace=lecture_13">官方交互课件</a></p>
+<h2 id="s6">对照Python 课件阅读</h2>
+<div class="scroll"><table><thead><tr><th>原件位置</th><th>阅读要点</th></tr></thead><tbody>
+<tr><th scope="row">第 6–89 行 · main、motivation</th><td>跟随预训练、中期训练、后训练的例子，辨认每一阶段所需的数据产物。公开模型配置和公开构成语料的文档清单，支持不同层次的复现。</td></tr>
+<tr><th scope="row">第 90–240 行 · raw_sources、copyright</th><td>从抓取可达性转到作品权利、访问条款与合理使用等问题。记录作品、版本和法域；涉及期限时对照本章所附美国版权局材料。</td></tr>
+<tr><th scope="row">第 241–329 行 · common_crawl 至 arxiv</th><td>比较抓取响应、百科快照、代码与元数据、论文及源文件四种来源。按是否能恢复结构与历史版本选择输入。</td></tr>
+<tr><th scope="row">第 330–420 行 · bert 至 gpt3</th><td>比较完整书籍、社交外链、百科语言模型筛选和 C4 规则。留意指标是库存、采样权重，还是实际训练量。</td></tr>
+<tr><th scope="row">第 421–503 行 · the_pile 至 llama</th><td>比较多来源清单；在图书、问答、网页与代码中，分别追踪许可、文档边界和重复。</td></tr>
+<tr><th scope="row">第 504–577 行 · refinedweb 至 nemotron_cc</th><td>固定模型与预算，观察正文抽取、规则过滤、分类器筛选和合成改写带来的分布变化。</td></tr>
+<tr><th scope="row">第 578–622 行 · the_stack、common_pile</th><td>沿着仓库、文件、问题及补丁建立数据谱系，最后审视来源级许可与单篇作品许可。</td></tr></tbody></table></div>
+</article><nav class="pager"><a href="12.html">← 语言模型评估</a><a href="14.html">数据过滤、去重、混合与合成 →</a></nav></main></body></html>

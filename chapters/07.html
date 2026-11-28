@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width,initial-scale=1" name="viewport"/><title>集合通信与并行训练 · CS336 中文讲义</title><link href="../assets/reader.css" rel="stylesheet"/></head><body><main class="reader"><nav class="crumb"><a href="../index.html">全课程目录</a></nav><p class="eyebrow">第 07 讲　/　4 月 20 日　/　Percy Liang</p><h1>集合通信与并行训练</h1><div class="links"><a href="../originals/lecture_07.html">课堂演示 · 离线图文</a> <a href="../materials/lectures/lecture_07.py">讲义源码</a> <a href="../transcripts/07.html">带时间戳逐字稿</a> <a href="https://www.youtube.com/watch?v=SzpOcwdIL0Y">官方回放</a></div><details class="toc"><summary>本页目录</summary><a href="#s1">把一次单卡更新分给多张卡</a><a href="#s2">数据并行的梯度为何一致</a><a href="#s3">张量并行与流水线并行怎样传激活</a><a href="#s4">从参数个数算到通信时间</a><a href="#s5">读代码与复习</a><a href="#s6">对照源码的阅读顺序</a></details><article><h2 id="s1">把一次单卡更新分给多张卡</h2>
+<p>设一批样本装不进显存。可以把样本分开，让每张卡保存完整模型，也可以把权重切开，让多张卡合作计算同一批样本。两种做法需要传输的张量不同。读分布式程序时，先画出每个进程在一次前向开始前持有什么，再追踪谁在反向结束后负责更新它。</p>
+<h3>从两张卡读懂集合通信</h3>
+<p>一个通信组的成员各有一个编号 rank。假设 rank 0 有向量 [1, 4]，rank 1 有 [3, 2]。以下操作都由组内各进程以相同顺序进入。表中的归约采用按元素求和。</p>
+<div class="scroll"><table><thead><tr><th>操作</th><th>rank 0 的结果</th><th>rank 1 的结果</th><th>训练中的用途</th></tr></thead><tbody>
+<tr><td>broadcast，从 0 广播</td><td>[1, 4]</td><td>[1, 4]</td><td>同步初始权重</td></tr><tr><td>all-gather，按 rank 拼接</td><td>[1, 4, 3, 2]</td><td>同左</td><td>临时拼回一层权重</td></tr><tr><td>reduce-scatter</td><td>[4]</td><td>[6]</td><td>把求和后的梯度分给负责更新的卡</td></tr><tr><td>all-reduce</td><td>[4, 6]</td><td>[4, 6]</td><td>在各副本上得到同一全局梯度</td></tr><tr><td>all-to-all，每个目标分一项</td><td>[1, 3]</td><td>[4, 2]</td><td>把 token 分发到对应专家</td></tr></tbody></table></div>
+<p>把 reduce-scatter 的两个结果再执行 all-gather，就恢复完整的 [4, 6]。这个等价关系决定了后面 ZeRO 的设计空间。其他基础操作也可这样理解，scatter 把源卡的大向量按块发出，gather 在目标卡收齐块，reduce 只把归约结果交给目标卡。实际库可以选择环或树来传输并合并数据。<a href="https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/collectives.html">NCCL 集合通信语义</a></p>
+<h2 id="s2">数据并行的梯度为何一致</h2>
+<p>设第 i 张卡处理一批有效 token，局部损失和为 sᵢ，有效 token 数为 nᵢ。全局训练目标是 L = Σᵢ sᵢ / Σᵢ nᵢ。分母只依赖数据，因此可以每卡先反传局部损失和，再将梯度求和并除以全局有效 token 数。本地有效 token 数相同且每卡损失已取均值时，平均各卡梯度与上述推导相同。</p>
+<p>例如两卡分别有 2 和 6 个有效 token，各卡每 token 平均梯度分别为 1 和 3。正确的全局梯度为 (2×1 + 6×3)/8 = 2.5。若让自动平均梯度的框架直接处理两个局部均值，就会得到 2。对不等长文本、末尾残批、损失掩码尤其要检查分母。用同一初始化做一次单卡大批更新，再与分布式结果逐层比较，允许浮点求和顺序造成的小误差。</p>
+<p>课程以多层感知机演示数据并行。各 rank 切分 batch，独立完成前向与反向，同步参数梯度后各自调用同样的优化器。不同 rank 的局部损失可以不同。维持副本同步还要求同样的初始参数、更新规则和优化器状态。生产实现可按桶收集梯度，等一桶梯度就绪便通信，让其他层的反向计算继续。桶太小会重复支付启动延迟，太大则推迟第一次通信。</p>
+<h2 id="s3">张量并行与流水线并行怎样传激活</h2>
+<p><strong>切宽度。</strong> 用行向量约定，令 X 形状为 [b,d]，W 为 [d,h]。按列切 W=[W₀|W₁]，每张卡持有完整 X 并计算 Yᵢ=XWᵢ。逐元素 GELU 可以就地应用，因为每个输出独立。若下一层期待完整 h 维输入，各 rank 需要收集并按最后一维拼接。若各 rank 分别持有下一层权重中对应的行块，就能在各卡继续乘法，最终求和局部输出。第 7 讲源码采用前一种写法展示通信，第 8 讲展开后一种配对。</p>
+<p><strong>切深度。</strong> 给第一张卡分配浅层，第二张卡分配深层。若只传一整个 batch，一张卡工作时另一张卡等待。若切为四个微批，第一张卡在第二张卡算微批 1 时已可算微批 2。前向传边界激活，反向沿相反方向传激活梯度。训练时跨微批累积梯度，达到约定的全局批量后统一更新。课堂的张量并行与流水线示例演示到前向为止，反向还需保存对应微批的状态。</p>
+<h2 id="s4">从参数个数算到通信时间</h2>
+<p>让 p 张卡执行环形 all-reduce，每卡输入 S 字节，均分成 p 块。第一阶段 p−1 轮得到归约后的分片，第二阶段 p−1 轮散播分片。每轮每卡发送 S/p 字节，同时接收一块，因此每卡<strong>发送量</strong>为 2(p−1)S/p。接收量与发送量相同。若 b 是单向有效带宽、α 是一轮固定延迟，一个简化模型是 t ≈ 2(p−1)α + 2(p−1)S/(pb)。小消息受启动开销影响，大消息更接近带宽限制。</p>
+<p>例：4 张卡各输入 96 MiB 梯度。每轮发送 24 MiB，共 6 轮，每卡发 144 MiB。假设一次实测耗时 3 ms，算法带宽为 31.25 GiB/s，按 NCCL 系数归一化的总线带宽为 46.875 GiB/s。两者回答不同的问题，前者衡量用户张量处理速度，后者方便对照互联能力。机器中可能同时存在机内高速互联、PCIe 和跨节点网卡。放置 rank 时，跨越最慢链路的那部分消息常决定尾部时间。</p>
+<h3>核查课件里的带宽单位</h3>
+<p id="check-9">课件 <code>all_reduce()</code> 中以 1024³ 换算字节，却输出 GB/s，数值对应 GiB/s。其系数 2(p−1)/p 与 NVIDIA 的 all-reduce 总线带宽定义吻合。按照环算法推导，系数 2 对应归约分片和再收集两个发送阶段。已按单向发送计数时，再加接收会多算一倍。核对实验应写清张量大小、rank 数、跨节点情况、预热次数和同步点，尤其要等 GPU 实际完成操作再结束计时。<a href="https://github.com/NVIDIA/nccl-tests/blob/master/doc/PERFORMANCE.md">NVIDIA 测试程序的带宽推导</a> · <a href="../originals/lecture_07-code.html#L301">课堂测量函数</a></p>
+<h2 id="s5">读代码与复习</h2>
+<p>先看 <code>collective_operations_main</code> 对比 all-reduce 和两步分解，再读 <code>data_parallelism_main</code> 的梯度同步，最后画出另外两种前向传递的张量形状。录像约 15 分钟讲解归约后的分片，约 65 分钟走读列分片与非线性激活。<a href="https://cs336.stanford.edu/lectures/?trace=lecture_07">课堂代码轨迹</a> · <a href="https://www.youtube.com/watch?v=SzpOcwdIL0Y&amp;t=3900s">录像 1:05:00</a></p>
+<details><summary>自测：8 张卡各有 256 MiB 梯度，环形 all-reduce 每卡发送多少？若每卡只需自己的归约分片呢？</summary><p>每块 32 MiB。all-reduce 发送 14 块，共 448 MiB。只要局部分片就可在 reduce-scatter 的 7 轮后结束，共发送 224 MiB。两者都要等组内对应通信完成，后一种算法留下的训练状态也不同。</p></details>
+<h2 id="s6">对照源码的阅读顺序</h2>
+<ul><li><strong>第 75–248 行。</strong> 先为每种集合操作写输入和输出，再读设备互联图。把“通信的数学结果”与“消息实际如何通过链路”分开跟踪。</li><li><strong>第 249–374 行。</strong> 跟一次 all-reduce、reduce-scatter 和 all-gather，再用预热、设备同步与计时算吞吐。记录通信组的大小，按实际字节数换算单位。</li><li><strong>第 375–483 行。</strong> 数据并行演示只运行一个更新步。若自行改为多步，需在新一步反传前清空梯度，否则 PyTorch 会把梯度累加。再对照张量并行的局部激活和合并维度。</li><li><strong>第 484–619 行。</strong> 逐个追踪微批的发送与接收，最后检查进程组初始化、各卡的 device 选择与随机种子。示例反复设置固定种子以简化演示，验证真实权重分片时可从同一参考权重显式切片。<a href="../originals/lecture_07-code.html">完整源码</a></li></ul>
+</article><nav class="pager"><a href="06.html">← GPU 内核、Triton 与编译</a><a href="08.html">大模型训练的并行策略 →</a></nav></main></body></html>
